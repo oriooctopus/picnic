@@ -942,8 +942,11 @@ struct DeckView: View {
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            if viewModel.loadedOnly && !viewModel.orderedItems.isEmpty && viewModel.unsortedCount > 0
-                && (viewModel.availability.isProbing || Connectivity.shared.isOnline) {
+            switch DeckEmptyState.kind(
+                itemsExist: !viewModel.orderedItems.isEmpty, unsortedCount: viewModel.unsortedCount,
+                loadedOnly: viewModel.loadedOnly, offlineOnly: viewModel.offlineOnly,
+                isProbing: viewModel.availability.isProbing, isOnline: Connectivity.shared.isOnline) {
+            case .loading:
                 // Loaded-only emptied the deck: cards are on their way (probe or
                 // prefetch running), not missing.
                 ProgressView()
@@ -953,7 +956,7 @@ struct DeckView: View {
                 Text("Loading")
                     .foregroundStyle(.white)
                     .accessibilityIdentifier("deck.loadingEmpty")
-            } else if (viewModel.offlineOnly || (viewModel.loadedOnly && viewModel.unsortedCount > 0)) && !viewModel.orderedItems.isEmpty {
+            case .downloadsMissing:
                 // Offline-only emptied the deck: "All sorted" would be a lie,
                 // the photos are merely not downloaded (or still being checked).
                 Image(systemName: viewModel.availability.isProbing ? "arrow.triangle.2.circlepath.icloud" : "icloud.slash")
@@ -962,7 +965,7 @@ struct DeckView: View {
                 Text(viewModel.availability.isProbing ? "Checking what's downloaded" : "No downloaded photos")
                     .foregroundStyle(.white)
                     .accessibilityIdentifier("deck.offlineEmpty")
-            } else {
+            case .allSorted:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44))
                     .foregroundStyle(.green)

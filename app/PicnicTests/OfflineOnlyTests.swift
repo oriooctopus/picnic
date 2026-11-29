@@ -180,3 +180,70 @@ final class OfflineOnlyTests: XCTestCase {
         XCTAssertEqual(DeckPrefetcher.window(count: 5, current: 5), [])
     }
 }
+
+/// Availability coalescing, group caching and empty-state choice.
+@MainActor
+final class DeckAvailabilityCoalesceTests: XCTestCase {
+    func testEmptyStateKind() {
+        func k(_ items: Bool, _ unsorted: Int, loaded: Bool = false, offline: Bool = false,
+               probing: Bool = false, online: Bool = true) -> DeckEmptyState {
+            DeckEmptyState.kind(itemsExist: items, unsortedCount: unsorted, loadedOnly: loaded,
+                                offlineOnly: offline, isProbing: probing, isOnline: online)
+        }
+        XCTAssertEqual(k(true, 0, loaded: true, offline: true, probing: true), .allSorted)
+        XCTAssertEqual(k(true, 0, offline: true), .allSorted)
+        XCTAssertEqual(k(false, 0, loaded: true), .allSorted)
+        XCTAssertEqual(k(true, 3, loaded: true), .loading)
+        XCTAssertEqual(k(true, 3, loaded: true, online: false), .downloadsMissing)
+        XCTAssertEqual(k(true, 3, offline: true), .downloadsMissing)
+        XCTAssertEqual(k(true, 3), .allSorted)
+    }
+
+    #if DEBUG
+    func testRapidAvailabilityEventsCoalesceAndSkipRegroup() async throws {
+        UserDefaults.standard.set(true, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+        defer { UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey) }
+        let saved = DeckViewModel.availabilityCoalesceInterval
+        DeckViewModel.availabilityCoalesceInterval = .milliseconds(50)
+        defer { DeckViewModel.availabilityCoalesceInterval = saved }
+
+        let container = try TestSupport.inMemoryContainer()
+        let store = SortStore(context: container.mainContext)
+        let items = (0..<40).map { i in
+            RemoteAlbumItem(albumId: "a", mediaKey: "k\(i)", captureMs: Int64(i), width: 1, height: 1,
+                            decision: nil, thumbnailURL: URL(string: "fixture://k\(i)")!, kind: .photo,
+                            displayURL: URL(string: "fixturedisplay://k\(i)")!)
+        }
+        let vm = DeckViewModel(remoteAlbum: RemoteAlbumService(albumId: "a", client: StubClient(items: items)),
+                               title: "t", sortStore: store)
+        await vm.loadRemote()
+        // Remote items have no phAsset, so loadedOnly keeps them all visible.
+        // offlineOnly makes visibility depend on availability.
+        vm.offlineOnly = true
+        defer { UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey) }
+        XCTAssertEqual(vm.visibleItems.count, 0)
+
+        let refreshesBefore = vm.refreshCount
+        let groupsBefore = vm.groupsComputeCount
+        for i in 0..<30 { vm.availability.markAvailable("gphotos:a:k\(i)") }
+        XCTAssertEqual(vm.refreshCount, refreshesBefore, "no synchronous refresh per event")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(vm.refreshCount - refreshesBefore, 1, "30 events coalesce into one refresh")
+        XCTAssertEqual(vm.visibleItems.count, 30)
+        XCTAssertEqual(vm.groupsComputeCount, groupsBefore, "availability alone must not regroup")
+    }
+
+    private struct StubClient: RemoteAlbumClient {
+        let items: [RemoteAlbumItem]
+        func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot {
+            RemoteAlbumSnapshot(
+                counts: RemoteAlbumCounts(total: items.count, keep: 0, skip: 0, undecided: items.count, downloaded: 0),
+                items: items)
+        }
+        func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision) async throws -> RemoteAlbumCounts {
+            RemoteAlbumCounts(total: items.count, keep: 0, skip: 0, undecided: items.count, downloaded: 0)
+        }
+        func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {}
+    }
+    #endif
+}

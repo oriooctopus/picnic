@@ -241,16 +241,36 @@ final class DeckViewModel: ObservableObject {
         availability.onChange = { [weak self] in self?.availabilityChanged() }
     }
 
+    /// How long availability events are batched before the deck re-derives.
+    /// A guess, not a measurement. Without it every finished prefetch ran a
+    /// full-month refresh on the main thread, and each refresh changed the
+    /// visible count, which re-centered the prefetcher, which finished more
+    /// downloads: a feedback loop that starved the main thread (deck could not
+    /// be dismissed). Tests shorten it.
+    static var availabilityCoalesceInterval: Duration = .milliseconds(250)
+    private var availabilityRefreshTask: Task<Void, Never>?
+    #if DEBUG
+    private(set) var refreshCount = 0
+    private(set) var groupsComputeCount = 0
+    #endif
+
     /// The set of downloaded items grew (probe flush or finished prefetch).
     /// Re-derive the visible list only when offline-only is filtering by it;
-    /// otherwise just republish so the "N ready offline" count updates, since
-    /// a refresh rebuilds Compare groups over the whole month. `follow` keeps
-    /// the deck on the card the user is looking at while items appear around it.
+    /// otherwise just republish so the "N ready offline" count updates.
+    /// Coalesced: at most one pass per `availabilityCoalesceInterval`, with
+    /// `follow` resolved when the pass runs so the deck stays on the card the
+    /// user is looking at while items appear around it.
     private func availabilityChanged() {
-        if offlineOnly || loadedOnly {
-            refresh(follow: currentItem?.id ?? lastAnchorID)
-        } else {
-            objectWillChange.send()
+        guard availabilityRefreshTask == nil else { return }
+        availabilityRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.availabilityCoalesceInterval)
+            guard let self else { return }
+            availabilityRefreshTask = nil
+            if offlineOnly || loadedOnly {
+                refresh(follow: currentItem?.id ?? lastAnchorID)
+            } else {
+                objectWillChange.send()
+            }
         }
     }
 
@@ -430,6 +450,7 @@ final class DeckViewModel: ObservableObject {
     /// re-clusters the entire list on each call, which the deck was paying per
     /// card change.
     @Published private(set) var groupByAssetID: [String: CompareGroup] = [:]
+    private var groupsKeyIDs: [String]?
 
     /// One derived snapshot of every asset's SortStore state, rebuilt in the
     /// same place as everything downstream of it (see `refresh(follow:)`).
@@ -460,6 +481,9 @@ final class DeckViewModel: ObservableObject {
     /// deck should try to keep showing (nil just clamps currentIndex back
     /// into range instead) — see `reanchorCurrentIndex(toFollow:)`.
     private func refresh(follow assetID: String?) {
+        #if DEBUG
+        refreshCount += 1
+        #endif
         // Remember where the user was BEFORE the filters possibly empty the deck
         // (see lastAnchorID); the post-reanchor update below only runs when a
         // current card survives.
@@ -503,13 +527,22 @@ final class DeckViewModel: ObservableObject {
         // REMOTE GATE (compare groups): GroupingService clusters PHAssets and
         // CompareView renders them through PhotoKit, so only local items take
         // part; a remote deck gets an empty lookup and never offers Compare.
-        var lookup: [String: CompareGroup] = [:]
-        for group in GroupingService.groups(in: orderedItems.compactMap(\.phAsset)) {
-            for member in group.assets {
-                lookup[member.localIdentifier] = group
+        // Recomputed only when the id list changes: the clustering sorts the
+        // whole month, and availability-only refreshes never change it.
+        let orderedIDs = orderedItems.map(\.id)
+        if orderedIDs != groupsKeyIDs {
+            #if DEBUG
+            groupsComputeCount += 1
+            #endif
+            var lookup: [String: CompareGroup] = [:]
+            for group in GroupingService.groups(in: orderedItems.compactMap(\.phAsset)) {
+                for member in group.assets {
+                    lookup[member.localIdentifier] = group
+                }
             }
+            groupByAssetID = lookup
+            groupsKeyIDs = orderedIDs
         }
-        groupByAssetID = lookup
 
         reanchorCurrentIndex(toFollow: assetID)
         if let current = currentItem { lastAnchorID = current.id }
