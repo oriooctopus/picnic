@@ -89,6 +89,9 @@ final class MirrorQueueStore: ObservableObject {
     // Injected clock so backoff is testable.
     private let now: () -> Date
     private let fetchStatus: () async throws -> MirrorQueueStatus
+    /// The one PhotoKit delete in the app (system confirm dialog is automatic).
+    /// Settable only so tests can observe it; never call it outside this file.
+    var deleteInPhotoKit: ([String]) async throws -> Void = MirrorQueueStore.photoKitDelete
     // 30 seconds: the banner shows the server queue as a live count while
     // it drains, so the old 5-minute poll (fine when the banner only flagged
     // hour-long backlogs) left it visibly stale right after a delete.
@@ -122,6 +125,40 @@ final class MirrorQueueStore: ObservableObject {
     /// filenames/thumbnails are keyed by localIdentifier and gathered by the
     /// caller BEFORE the delete (PhotoKit cannot produce an image afterwards);
     /// a missing thumbnail is a normal outcome, not something to retry.
+    /// THE way to delete phone assets: reads filenames/thumbnails first, arms a
+    /// mirror job per asset, deletes, promotes, and kicks the drain.
+    func deleteMirrored(_ assets: [PHAsset], photoLibrary: PhotoLibraryService) async throws {
+        guard !assets.isEmpty else { return }
+        try await deleteMirrored(ids: assets.map(\.localIdentifier)) {
+            await MirrorDeletePrep.gather(assets, photoLibrary: photoLibrary)
+        }
+    }
+
+    /// Id-based core of `deleteMirrored`; `prepare` must read filenames and
+    /// thumbnails before the delete.
+    func deleteMirrored(ids: [String], prepare: () async -> MirrorDeletePrep) async throws {
+        let prep = await prepare()
+        try await deleteWithMirror(prep.infos, filenames: prep.filenames, thumbnails: prep.thumbnails) {
+            try await deleteInPhotoKit(ids)
+        }
+        scheduleDrain()
+    }
+
+    /// ESCAPE HATCH: deletes phone assets with NO Google mirror job. Only for
+    /// flows that remove the Google copy themselves; `why` names the flow.
+    func deleteWithoutMirror(_ assets: [PHAsset], why: StaticString) async throws {
+        guard !assets.isEmpty else { return }
+        try await deleteInPhotoKit(assets.map(\.localIdentifier))
+    }
+
+    private static func photoKitDelete(_ ids: [String]) async throws {
+        var assets: [PHAsset] = []
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in assets.append(asset) }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(assets as NSArray)
+        }
+    }
+
     func deleteWithMirror(
         _ assets: [MirrorAssetInfo],
         filenames: [String: String],

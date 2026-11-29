@@ -943,17 +943,9 @@ final class DeckViewModel: ObservableObject {
         isCommitting = true
         defer { isCommitting = false }
         do {
-            // Gathered BEFORE the delete: PhotoKit cannot produce a thumbnail
-            // afterwards (see MirrorDeletePrep.gather).
-            let prep = await MirrorDeletePrep.gather(toDelete, photoLibrary: photoLibrary)
-            // Mirror jobs are persisted "armed" BEFORE the delete and flipped
-            // to pending after it (see MirrorQueueStore.deleteWithMirror), so
-            // a kill mid-commit cannot lose the Google mirror.
-            try await mirrorQueue.deleteWithMirror(
-                prep.infos, filenames: prep.filenames, thumbnails: prep.thumbnails
-            ) {
-                try await photoLibrary.deleteAssets(toDelete)
-            }
+            // Mirror jobs are armed BEFORE the delete and promoted after it, so a
+            // kill mid-commit cannot lose the Google mirror (MirrorQueueStore.deleteMirrored).
+            try await mirrorQueue.deleteMirrored(toDelete, photoLibrary: photoLibrary)
             for asset in toDelete {
                 sortStore.setState(.deleted, for: asset, monthKey: monthKey)
             }
@@ -963,9 +955,6 @@ final class DeckViewModel: ObservableObject {
             // .markedForDelete, so refresh() derives an already-empty (of
             // these assets) pendingDeleteIDs on its own.
             refresh(follow: currentItem?.id)
-            // Not awaited: a hung POST would keep isCommitting true (deck
-            // locked) for up to a minute per job. See scheduleDrain().
-            mirrorQueue.scheduleDrain()
         } catch {
             // If the user declines the system confirm dialog (or the delete
             // otherwise fails), pendingDeleteIDs stays intact so nothing is

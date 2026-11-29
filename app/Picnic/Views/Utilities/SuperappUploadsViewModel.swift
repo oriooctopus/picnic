@@ -28,7 +28,7 @@ final class SuperappUploadsViewModel: ObservableObject {
     private let loadItems: () async throws -> [Item]
     /// Where the kept picks persist between visits; nil = every load starts with nothing kept.
     private let keptStore: (defaults: UserDefaults, key: String)?
-    private let deleteAssets: ([String]) async throws -> Void
+    private let deleteBatch: ([String]) async throws -> Void
     private let resolve: ([String], SuperappUploadsClient.Action) async throws -> Void
 
     /// Generic batch-delete list. `keptStore` is for lists with no server to
@@ -42,7 +42,7 @@ final class SuperappUploadsViewModel: ObservableObject {
     ) {
         self.loadItems = loadItems
         self.keptStore = keptStore
-        self.deleteAssets = deleteAssets
+        self.deleteBatch = deleteAssets
         self.resolve = resolve
     }
 
@@ -98,19 +98,14 @@ final class SuperappUploadsViewModel: ObservableObject {
         )
     }
 
-    /// One PhotoKit delete for the batch, mirrored to Google Photos like the deck's
-    /// delete; a no-op in `--superapp-seed` mode.
+    /// One mirrored PhotoKit delete for the batch (see `MirrorQueueStore.deleteMirrored`);
+    /// a no-op in `--superapp-seed` mode.
     private static func liveDelete(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) -> ([String]) async throws -> Void {
-        func assets(_ ids: [String]) -> [PHAsset] {
+        let mirrored = mirroredDelete(mirrorQueue: mirrorQueue) { ids in
             var assets: [PHAsset] = []
             PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in assets.append(asset) }
-            return assets
+            return await MirrorDeletePrep.gather(assets, photoLibrary: photoLibrary)
         }
-        let mirrored = mirroredDelete(
-            mirrorQueue: mirrorQueue,
-            prepare: { await MirrorDeletePrep.gather(assets($0), photoLibrary: photoLibrary) },
-            delete: { try await photoLibrary.deleteAssets(assets($0)) }
-        )
         return { ids in
             #if DEBUG
             if SuperappSeed.isEnabled { return }
@@ -119,21 +114,13 @@ final class SuperappUploadsViewModel: ObservableObject {
         }
     }
 
-    /// Arms a mirror job per id, runs `delete`, promotes the jobs and kicks the
-    /// drain (see `MirrorQueueStore.deleteWithMirror`). `prepare` must read
-    /// filenames/thumbnails before the delete.
+    /// The grid's delete closure: arms mirror jobs for exactly `ids`, deletes, promotes.
+    /// `prepare` must read filenames/thumbnails before the delete.
     static func mirroredDelete(
         mirrorQueue: MirrorQueueStore,
-        prepare: @escaping ([String]) async -> MirrorDeletePrep,
-        delete: @escaping ([String]) async throws -> Void
+        prepare: @escaping ([String]) async -> MirrorDeletePrep
     ) -> ([String]) async throws -> Void {
-        { ids in
-            let prep = await prepare(ids)
-            try await mirrorQueue.deleteWithMirror(prep.infos, filenames: prep.filenames, thumbnails: prep.thumbnails) {
-                try await delete(ids)
-            }
-            mirrorQueue.scheduleDrain()
-        }
+        { ids in try await mirrorQueue.deleteMirrored(ids: ids) { await prepare(ids) } }
     }
 
     var deleteCount: Int { items.count - kept.count }
@@ -214,7 +201,7 @@ final class SuperappUploadsViewModel: ObservableObject {
         state = .deleting
         actionMessage = nil
         do {
-            try await deleteAssets(toDelete.map(\.assetID))
+            try await deleteBatch(toDelete.map(\.assetID))
         } catch {
             state = .loaded
             if (error as? PHPhotosError)?.code != .userCancelled {

@@ -44,16 +44,9 @@ final class PhotoLibraryService: ObservableObject {
 
     // MARK: Mutations
 
-    /// Triggers PhotoKit's own system confirmation dialog automatically —
-    /// this call is the ONLY place in the app that deletes assets, and it is
-    /// only ever reached from an explicit user commit action (deck X, or a
-    /// confirmed Compare group resolution).
-    func deleteAssets(_ assets: [PHAsset]) async throws {
-        guard !assets.isEmpty else { return }
-        try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(assets as NSArray)
-        }
-    }
+    // Deleting assets deliberately lives in MirrorQueueStore.swift, not here:
+    // every phone delete must arm a Google Photos mirror job (enforced by
+    // NoUnmirroredDeleteTests).
 
     func setFavorite(_ asset: PHAsset, isFavorite: Bool) async throws {
         try await PHPhotoLibrary.shared().performChanges {

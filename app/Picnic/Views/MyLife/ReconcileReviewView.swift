@@ -162,7 +162,9 @@ struct ReconcileReviewView: View {
         #if DEBUG
         if ReconcileSeed.isEnabled { return } // seeded UI test: never touch the real library
         #endif
-        try await appState.photoLibrary.deleteAssets(assets)
+        // Not mirrored: reconcile matched these against Google and trashes the
+        // Google copies itself (ReconcileConfirmStore), so a mirror job would double-handle them.
+        try await appState.mirrorQueue.deleteWithoutMirror(assets, why: "reconcile deletes the Google copies itself")
     }
 
     private var header: some View {

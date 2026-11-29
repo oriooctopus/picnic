@@ -32,14 +32,11 @@ final class GridDeleteMirrorTests: XCTestCase {
         let store = try makeStore()
         var deleted: [String] = []
         var statusesDuringDelete: [String] = []
-        let mirrored = SuperappUploadsViewModel.mirroredDelete(
-            mirrorQueue: store,
-            prepare: { self.prep($0) },
-            delete: { ids in
-                statusesDuringDelete = try ModelContext(self.container).fetch(FetchDescriptor<MirrorJobRecord>()).map(\.status)
-                deleted = ids
-            }
-        )
+        store.deleteInPhotoKit = { ids in
+            statusesDuringDelete = try ModelContext(self.container).fetch(FetchDescriptor<MirrorJobRecord>()).map(\.status)
+            deleted = ids
+        }
+        let mirrored = SuperappUploadsViewModel.mirroredDelete(mirrorQueue: store, prepare: { self.prep($0) })
         let vm = SuperappUploadsViewModel(
             loadItems: { ["a", "b", "c", "d"].map { .init(id: $0, assetID: $0) } },
             deleteAssets: mirrored,
@@ -61,9 +58,8 @@ final class GridDeleteMirrorTests: XCTestCase {
 
     func testDeclinedGridDeleteArmsNothing() async throws {
         let store = try makeStore()
-        let mirrored = SuperappUploadsViewModel.mirroredDelete(
-            mirrorQueue: store, prepare: { self.prep($0) }, delete: { _ in throw URLError(.cancelled) }
-        )
+        store.deleteInPhotoKit = { _ in throw URLError(.cancelled) }
+        let mirrored = SuperappUploadsViewModel.mirroredDelete(mirrorQueue: store, prepare: { self.prep($0) })
         let vm = SuperappUploadsViewModel(
             loadItems: { [.init(id: "a", assetID: "a")] }, deleteAssets: mirrored, resolve: { _, _ in }
         )
