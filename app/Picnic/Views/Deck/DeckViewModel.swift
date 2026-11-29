@@ -929,17 +929,31 @@ final class DeckViewModel: ObservableObject {
         return last
     }
 
+    enum CommitOutcome: Equatable {
+        case deleted
+        /// Nothing to delete, or the user said "Don't Allow" on the iOS prompt:
+        /// the marks stay pending and the deck may close.
+        case declined
+        case failed
+
+        static func of(_ error: Error) -> CommitOutcome {
+            let ns = error as NSError
+            return ns.domain == PHPhotosErrorDomain && ns.code == PHPhotosError.userCancelled.rawValue ? .declined : .failed
+        }
+    }
+
     /// The single X commit: one PhotoKit batch delete (system confirm dialog
     /// is automatic); every asset's mirror job is armed before it and promoted after.
-    func commitDeletions() async {
+    @discardableResult
+    func commitDeletions() async -> CommitOutcome {
         // REMOTE GATE (delete + mirror queue): a remote deck has no
         // photoLibrary/mirrorQueue (nil), no PHAssets, and its skips are
         // .skipped (never .markedForDelete), so pendingDeleteIDs is empty and
         // this returns before touching either. Both guards are the structural
         // proof a remote swipe can never delete or enqueue a mirror job.
-        guard let photoLibrary, let mirrorQueue else { return }
+        guard let photoLibrary, let mirrorQueue else { return .deleted }
         let toDelete = orderedItems.compactMap(\.phAsset).filter { pendingDeleteIDs.contains($0.localIdentifier) }
-        guard !toDelete.isEmpty else { return }
+        guard !toDelete.isEmpty else { return .deleted }
         isCommitting = true
         defer { isCommitting = false }
         do {
@@ -955,11 +969,17 @@ final class DeckViewModel: ObservableObject {
             // .markedForDelete, so refresh() derives an already-empty (of
             // these assets) pendingDeleteIDs on its own.
             refresh(follow: currentItem?.id)
+            return .deleted
         } catch {
             // If the user declines the system confirm dialog (or the delete
             // otherwise fails), pendingDeleteIDs stays intact so nothing is
             // silently lost and the X badge keeps showing the count.
-            commitError = "\(error)"
+            // A declined prompt is a choice, not an error: no alert, so the user
+            // can leave with the marks still pending (deleteMirrored already
+            // rolled back the armed mirror jobs).
+            let outcome = CommitOutcome.of(error)
+            if outcome == .failed { commitError = "\(error)" }
+            return outcome
         }
     }
 }

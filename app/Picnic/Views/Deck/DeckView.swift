@@ -639,15 +639,14 @@ struct DeckView: View {
     /// Top-right X (and the quiet drag-to-dismiss below): dismiss immediately
     /// when nothing is pending; when swipes are pending, commit first (the
     /// existing PhotoKit batch delete + system confirm) and only dismiss once
-    /// that commit succeeds, so a declined/failed commit leaves the deck open
-    /// with the pending count intact.
+    /// that commit succeeds or is declined (marks stay pending); only a real
+    /// failure keeps the deck open with its alert.
     private func exitDeck() async {
         guard !viewModel.pendingDeleteIDs.isEmpty else {
             dismiss()
             return
         }
-        await viewModel.commitDeletions()
-        if viewModel.commitError == nil {
+        if await viewModel.commitDeletions() != .failed {
             dismiss()
         }
     }
