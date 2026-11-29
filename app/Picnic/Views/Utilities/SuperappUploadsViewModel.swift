@@ -66,10 +66,10 @@ final class SuperappUploadsViewModel: ObservableObject {
     }
 
     /// The real PhotoKit-backed model; `assetFilter` limits which matched assets are listed.
-    static func live(photoLibrary: PhotoLibraryService, assetFilter: @escaping (String) -> Bool = { _ in true }) -> SuperappUploadsViewModel {
+    static func live(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore, assetFilter: @escaping (String) -> Bool = { _ in true }) -> SuperappUploadsViewModel {
         SuperappUploadsViewModel(
             assetFilter: assetFilter,
-            deleteAssets: { try await liveDelete($0, photoLibrary: photoLibrary) },
+            deleteAssets: liveDelete(photoLibrary: photoLibrary, mirrorQueue: mirrorQueue),
             resolve: { ids, action in
                 #if DEBUG
                 if SuperappSeed.isEnabled { return }
@@ -81,7 +81,7 @@ final class SuperappUploadsViewModel: ObservableObject {
 
     /// Every asset of a smart collection (not only uploaded ones), keyed by
     /// asset id. Nothing to tell the server, so kept picks persist locally.
-    static func liveCollection(photoLibrary: PhotoLibraryService, kind: SmartCollectionKind) -> SuperappUploadsViewModel {
+    static func liveCollection(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore, kind: SmartCollectionKind) -> SuperappUploadsViewModel {
         SuperappUploadsViewModel(
             loadItems: {
                 var source = kind
@@ -93,19 +93,47 @@ final class SuperappUploadsViewModel: ObservableObject {
                 return await photoLibrary.fetchSmartCollection(source).map { Item(id: $0.localIdentifier, assetID: $0.localIdentifier) }
             },
             keptStore: (.standard, "batchDelete.kept.\(kind)"),
-            deleteAssets: { try await liveDelete($0, photoLibrary: photoLibrary) },
+            deleteAssets: liveDelete(photoLibrary: photoLibrary, mirrorQueue: mirrorQueue),
             resolve: { _, _ in }
         )
     }
 
-    /// One PhotoKit delete for the batch; a no-op in `--superapp-seed` mode.
-    private static func liveDelete(_ ids: [String], photoLibrary: PhotoLibraryService) async throws {
-        var assets: [PHAsset] = []
-        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in assets.append(asset) }
-        #if DEBUG
-        if SuperappSeed.isEnabled { return }
-        #endif
-        try await photoLibrary.deleteAssets(assets)
+    /// One PhotoKit delete for the batch, mirrored to Google Photos like the deck's
+    /// delete; a no-op in `--superapp-seed` mode.
+    private static func liveDelete(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) -> ([String]) async throws -> Void {
+        func assets(_ ids: [String]) -> [PHAsset] {
+            var assets: [PHAsset] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in assets.append(asset) }
+            return assets
+        }
+        let mirrored = mirroredDelete(
+            mirrorQueue: mirrorQueue,
+            prepare: { await MirrorDeletePrep.gather(assets($0), photoLibrary: photoLibrary) },
+            delete: { try await photoLibrary.deleteAssets(assets($0)) }
+        )
+        return { ids in
+            #if DEBUG
+            if SuperappSeed.isEnabled { return }
+            #endif
+            try await mirrored(ids)
+        }
+    }
+
+    /// Arms a mirror job per id, runs `delete`, promotes the jobs and kicks the
+    /// drain (see `MirrorQueueStore.deleteWithMirror`). `prepare` must read
+    /// filenames/thumbnails before the delete.
+    static func mirroredDelete(
+        mirrorQueue: MirrorQueueStore,
+        prepare: @escaping ([String]) async -> MirrorDeletePrep,
+        delete: @escaping ([String]) async throws -> Void
+    ) -> ([String]) async throws -> Void {
+        { ids in
+            let prep = await prepare(ids)
+            try await mirrorQueue.deleteWithMirror(prep.infos, filenames: prep.filenames, thumbnails: prep.thumbnails) {
+                try await delete(ids)
+            }
+            mirrorQueue.scheduleDrain()
+        }
     }
 
     var deleteCount: Int { items.count - kept.count }

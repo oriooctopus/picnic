@@ -68,7 +68,7 @@ struct UtilitiesView: View {
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .smartCollection(let kind):
-                SmartCollectionDeckView(kind: kind, photoLibrary: appState.photoLibrary).environmentObject(appState)
+                SmartCollectionDeckView(kind: kind, photoLibrary: appState.photoLibrary, mirrorQueue: appState.mirrorQueue).environmentObject(appState)
             case .remoteAlbum:
                 // Remote mode: the same DeckView, fed a server-backed album
                 // instead of PhotoKit assets. photoLibrary/mirrorQueue are
@@ -77,7 +77,7 @@ struct UtilitiesView: View {
                 RemoteAlbumDeckCover(service: RemoteAlbumService.oliverAlbum)
                     .environmentObject(appState)
             case .superappUploads:
-                SuperappUploadsView(photoLibrary: appState.photoLibrary).environmentObject(appState)
+                SuperappUploadsView(photoLibrary: appState.photoLibrary, mirrorQueue: appState.mirrorQueue).environmentObject(appState)
             }
         }
     }

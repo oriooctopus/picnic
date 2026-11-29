@@ -7,8 +7,8 @@ struct SuperappUploadsView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel: SuperappUploadsViewModel
 
-    init(photoLibrary: PhotoLibraryService) {
-        _viewModel = StateObject(wrappedValue: .live(photoLibrary: photoLibrary))
+    init(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) {
+        _viewModel = StateObject(wrappedValue: .live(photoLibrary: photoLibrary, mirrorQueue: mirrorQueue))
     }
 
     var body: some View {

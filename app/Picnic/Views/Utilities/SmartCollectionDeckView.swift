@@ -19,10 +19,10 @@ struct SmartCollectionDeckView: View {
     @State private var assets: [PHAsset] = []
     @State private var pageIndex = 0
 
-    init(kind: SmartCollectionKind, photoLibrary: PhotoLibraryService) {
+    init(kind: SmartCollectionKind, photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) {
         self.kind = kind
-        _uploads = StateObject(wrappedValue: .live(photoLibrary: photoLibrary, assetFilter: SuperappLibraryMatcher.isScreenshot))
-        _allGrid = StateObject(wrappedValue: .liveCollection(photoLibrary: photoLibrary, kind: kind))
+        _uploads = StateObject(wrappedValue: .live(photoLibrary: photoLibrary, mirrorQueue: mirrorQueue, assetFilter: SuperappLibraryMatcher.isScreenshot))
+        _allGrid = StateObject(wrappedValue: .liveCollection(photoLibrary: photoLibrary, mirrorQueue: mirrorQueue, kind: kind))
     }
 
     private var hasUploadedSegment: Bool { kind == .screenshots }

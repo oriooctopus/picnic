@@ -23,6 +23,26 @@ extension MirrorAssetInfo {
     }
 }
 
+/// Everything a mirror job needs, read from PhotoKit BEFORE the delete: once
+/// the delete commits PhotoKit can no longer produce a thumbnail. Shared by
+/// the deck commit and the batch-delete grids so both arm identical jobs.
+struct MirrorDeletePrep {
+    let infos: [MirrorAssetInfo]
+    let filenames: [String: String]
+    let thumbnails: [String: String]
+
+    /// Uses the network-disabled `deletionThumbnails`: a stalled iCloud fetch
+    /// must never block the user's actual deletion. A missing thumbnail is fine.
+    @MainActor
+    static func gather(_ assets: [PHAsset], photoLibrary: PhotoLibraryService) async -> MirrorDeletePrep {
+        MirrorDeletePrep(
+            infos: assets.map(MirrorAssetInfo.init),
+            filenames: Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, photoLibrary.originalFilename(for: $0)) }),
+            thumbnails: await ThumbnailLoader.deletionThumbnails(for: assets, targetSize: CGSize(width: 200, height: 200))
+        )
+    }
+}
+
 /// Production existence check for resolving armed jobs at launch.
 func existingPhotoAssetIDs(_ ids: [String]) -> Set<String> {
     guard !ids.isEmpty else { return [] }
