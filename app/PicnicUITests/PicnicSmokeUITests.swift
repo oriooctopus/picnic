@@ -28,17 +28,13 @@ final class PicnicSmokeUITests: XCTestCase {
         XCTAssertTrue(utilitiesTitle.waitForExistence(timeout: 10), "Utilities header should appear after tapping the tab")
     }
 
-    func testProfileTabShowsPlaceholder() {
+    func testProfileTabRemoved() {
         let app = XCUIApplication()
         // Other UI tests seed the simulator library; a launch would auto-open the newest deck over the tabs.
         app.launchArguments = ["--skip-auto-open-deck"]
         app.launch()
 
-        let profileTab = app.buttons["tab.profile"]
-        XCTAssertTrue(profileTab.waitForExistence(timeout: 10))
-        profileTab.tap()
-
-        let profileTitle = app.staticTexts["Profile"]
-        XCTAssertTrue(profileTitle.waitForExistence(timeout: 10), "Profile placeholder should appear")
+        XCTAssertTrue(app.buttons["tab.utilities"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["tab.profile"].exists, "Profile tab was removed")
     }
 }

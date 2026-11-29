@@ -79,7 +79,7 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot "$GITHUB_WORKSPACE/my-life-screen.png" || true
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
 
-      # PASS criteria: launch + tab navigation to Utilities and Profile.
+      # PASS criteria: launch + tab navigation to Utilities; Profile tab stays removed.
       # See app/PicnicUITests/PicnicSmokeUITests.swift for the assertions.
       # PicnicTests (unit tests, e.g. MirrorBannerLogicTests) needs no photo
       # library grant or simulator boot -- included here anyway rather than

@@ -5,12 +5,12 @@ private struct LinkedPhoto: Identifiable {
 }
 
 enum RootTab {
-    case myLife, utilities, profile
+    case myLife, utilities
 }
 
-/// Custom floating pill tab bar matching the reference screenshots. SPEC.md
-/// scopes exactly 3 tabs — Deck and Compare are pushed from My Life, not
-/// tabs themselves.
+/// Custom floating pill tab bar. Two tabs: the Profile tab was removed
+/// (2026-11-29) because it was only a placeholder. Deck and Compare are
+/// pushed from My Life, not tabs themselves.
 struct RootTabView: View {
     @EnvironmentObject var appState: AppState
     @State private var selectedTab: RootTab = .myLife
@@ -24,7 +24,6 @@ struct RootTabView: View {
                 switch selectedTab {
                 case .myLife: MyLifeView()
                 case .utilities: UtilitiesView()
-                case .profile: ProfileView()
                 }
             }
 
@@ -51,12 +50,6 @@ struct RootTabView: View {
         HStack(spacing: 40) {
             tabButton(.myLife, systemImage: "square.grid.2x2.fill", identifier: "tab.myLife")
             tabButton(.utilities, systemImage: "square.stack.3d.up.fill", identifier: "tab.utilities")
-            ZStack(alignment: .topTrailing) {
-                tabButton(.profile, systemImage: "person.crop.circle.fill", identifier: "tab.profile")
-                if appState.hasUnviewedProfileBadge {
-                    Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: 2, y: -2)
-                }
-            }
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 14)

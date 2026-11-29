@@ -494,12 +494,6 @@ final class WalkthroughUITests: XCTestCase {
         }
     }
 
-    func test09Profile() throws {
-        app.buttons["tab.profile"].tap()
-        XCTAssertTrue(app.staticTexts["Profile"].waitForExistence(timeout: 10))
-        capture("17-profile")
-    }
-
     func test10LongPressContextMenu() throws {
         // MARK: Long-press month card -> context menu (its zoom animation
         // transforms the grid's AX geometry, so this must be the only thing
@@ -4130,7 +4124,8 @@ final class WalkthroughUITests: XCTestCase {
         let toggle = app.buttons["myLife.offlineMode"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "My Life header should show the offline mode toggle")
         XCTAssertEqual(toggle.value as? String, "off")
-        XCTAssertTrue(app.images["myLife.filter"].exists, "My Life header should show the filter chip")
+        // The inert filter chip was removed (2026-11-29); guard it stays gone.
+        XCTAssertFalse(app.images["myLife.filter"].exists, "My Life header should not show the removed filter chip")
         capture("my-life-header", delay: 0.5)
 
         toggle.tap()

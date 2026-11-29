@@ -31,9 +31,6 @@ final class AppState: ObservableObject {
     // observes it and presents ReconcileReviewView via a second
     // fullScreenCover(item:). Dismissing that cover sets it back to nil.
     @Published var reconcileMonth: MonthBucket?
-    // v1 placeholder profile tab always shows the red-dot badge seen in the
-    // reference screenshots; there is no real notification model yet.
-    @Published var hasUnviewedProfileBadge = true
     // True from app init through the end of bootstrap()'s seeding work, for
     // any launch that requested a --seed-* stage. MyLifeView's one-shot
     // "scroll to the most recent month" reads this rather than just

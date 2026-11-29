@@ -311,12 +311,6 @@ struct MyLifeView: View {
             HStack(spacing: 12) {
                 OfflineModeButton(isOn: $offlineOnly, isScanning: isScanning)
                 DownloadHeaderButton(downloader: appState.offlineDownloader) { showDownload = true }
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(white: 0.18)))
-                    .accessibilityIdentifier("myLife.filter")
             }
         }
         .padding(.horizontal)
