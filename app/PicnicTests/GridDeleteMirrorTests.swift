@@ -55,7 +55,7 @@ final class GridDeleteMirrorTests: XCTestCase {
         XCTAssertEqual(deleted.sorted(), ["a", "c"])
         XCTAssertEqual(statusesDuringDelete.sorted(), ["armed", "armed"], "jobs must be armed before the delete runs")
         let rows = try ModelContext(container).fetch(FetchDescriptor<MirrorJobRecord>())
-        XCTAssertEqual(rows.map(\.assetLocalID).sorted(), ["a", "c"])
+        XCTAssertEqual(rows.compactMap(\.assetLocalID).sorted(), ["a", "c"])
         XCTAssertEqual(rows.map(\.filename).sorted(), ["IMG_a.PNG", "IMG_c.PNG"])
     }
 
