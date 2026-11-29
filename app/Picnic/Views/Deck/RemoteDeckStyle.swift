@@ -40,7 +40,7 @@ enum RemoteDeckStyle {
 
     static let bannerIdentifier = "deck.remoteBanner"
     static let counterIdentifier = "deck.remoteCounter"
-    static let titleText = "Oliver! album (remote)"
+    static let titleText = "Oliver! album"
 }
 
 /// Persistent strip at the top of a remote deck: cloud icon, "ALBUM · Oliver!",

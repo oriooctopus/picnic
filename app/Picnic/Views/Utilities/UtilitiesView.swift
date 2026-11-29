@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 
 struct UtilitiesView: View {
@@ -9,6 +10,7 @@ struct UtilitiesView: View {
     /// and the remote album share this enum instead of getting a cover each.
     @State private var destination: Destination?
     @State private var uploadedCount: Int?
+    @State private var uploadedCover: UIImage?
 
     enum Destination: Identifiable {
         case smartCollection(SmartCollectionKind)
@@ -34,8 +36,11 @@ struct UtilitiesView: View {
 
                 // Top of the screen, not after the grids: at the bottom it sat behind
                 // the floating tab-bar pill on a 6.7" phone and read as missing.
-                remoteAlbumRow
-                uploadedRow
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    remoteAlbumTile
+                    uploadedTile
+                }
+                .padding(.horizontal)
 
                 Text("Recents").font(.title3.bold()).foregroundStyle(.white).padding(.horizontal)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
@@ -63,7 +68,13 @@ struct UtilitiesView: View {
         .background(Color.black.ignoresSafeArea())
         .task { await loadCounts() }
         .task(id: destination?.id) {
-            if destination == nil { uploadedCount = try? await SuperappLibraryMatcher.loadMatched().matches.count }
+            guard destination == nil, let matches = try? await SuperappLibraryMatcher.loadMatched().matches else { return }
+            uploadedCount = matches.count
+            if let first = matches.first, let asset = PHAsset.fetchAssets(withLocalIdentifiers: [first.assetID], options: nil).firstObject {
+                uploadedCover = await ThumbnailLoader.thumbnail(for: asset, targetSize: CGSize(width: 240, height: 280))
+            } else {
+                uploadedCover = nil
+            }
         }
         .fullScreenCover(item: $destination) { destination in
             switch destination {
@@ -82,43 +93,22 @@ struct UtilitiesView: View {
         }
     }
 
-    private var uploadedRow: some View {
-        Button { destination = .superappUploads } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.up.circle.fill").foregroundStyle(.green)
-                Text("Uploaded").foregroundStyle(.white)
-                Spacer()
-                if let uploadedCount {
-                    Text("\(uploadedCount)").foregroundStyle(.white.opacity(0.6))
-                }
-                Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
-        }
-        .padding(.horizontal)
-        .accessibilityIdentifier("utilities.uploaded")
+    private var uploadedTile: some View {
+        CollectionTileCard(iconName: "arrow.up.circle.fill", iconColor: .green, title: "Uploaded",
+                           caption: uploadedCount.map { $0.formatted(.number) } ?? " ", coverImage: uploadedCover)
+            .accessibilityIdentifier("utilities.uploaded")
+            .accessibilityAddTraits(.isButton)
+            .onTapGesture { destination = .superappUploads }
     }
 
-    /// Entry to the remote Google Photos album deck. Styled with the same
-    /// accent and cloud symbol as the deck's banner (RemoteDeckStyle) so the
-    /// row previews what you are about to open.
-    private var remoteAlbumRow: some View {
-        Button { destination = .remoteAlbum } label: {
-            HStack(spacing: 12) {
-                Image(systemName: RemoteDeckStyle.bannerSymbol)
-                    .foregroundStyle(RemoteDeckStyle.accent)
-                Text(RemoteDeckStyle.titleText)
-                    .foregroundStyle(.white)
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(RemoteDeckStyle.accent.opacity(0.6), lineWidth: 1))
-        }
-        .padding(.horizontal)
-        .accessibilityIdentifier("utilities.remoteAlbum")
+    /// Entry to the remote Google Photos album deck, tinted with the deck
+    /// banner's accent and cloud symbol (RemoteDeckStyle).
+    private var remoteAlbumTile: some View {
+        CollectionTileCard(iconName: RemoteDeckStyle.bannerSymbol, iconColor: RemoteDeckStyle.accent,
+                           title: RemoteDeckStyle.titleText, caption: "Remote", coverImage: nil)
+            .accessibilityIdentifier("utilities.remoteAlbum")
+            .accessibilityAddTraits(.isButton)
+            .onTapGesture { destination = .remoteAlbum }
     }
 
     private var header: some View {
