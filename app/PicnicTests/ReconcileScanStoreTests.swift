@@ -15,7 +15,7 @@ final class ReconcileScanStoreTests: XCTestCase {
     private let assets = [ReconcileManifestAsset(filename: "A.JPG", creationDate: "2026-11-01T10:00:00Z", pixelWidth: 10, pixelHeight: 20)]
 
     private func response(_ status: String, count: Int = 0, error: String? = nil) -> ReconcileResponse {
-        var json: [String: Any] = ["month": "2026-11", "status": status, "totalCandidates": count]
+        var json: [String: Any] = ["month": "2026-11", "status": status, "totalCandidates": count, "items": [Any]()]
         if let error { json["error"] = error }
         return try! JSONDecoder().decode(ReconcileResponse.self, from: JSONSerialization.data(withJSONObject: json))
     }
