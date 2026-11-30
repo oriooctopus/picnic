@@ -29,7 +29,7 @@ final class ReconcileScanStoreTests: XCTestCase {
         }, fetch: fetch, pollSleep: { await Task.yield() })
     }
 
-    private func waitFor(_ store: ReconcileScanStore, _ month: String = "2026-11", _ want: ReconcileScanStore.State) async {
+    private func waitFor(_ store: ReconcileScanStore, _ want: ReconcileScanStore.State, month: String = "2026-11") async {
         for _ in 0..<500 where store.states[month] != want { try? await Task.sleep(nanoseconds: 2_000_000) }
         XCTAssertEqual(store.states[month], want)
     }
