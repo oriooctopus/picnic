@@ -12,6 +12,7 @@ final class AppState: ObservableObject {
     /// Composition root of the durable job queues; see JobRuntime.
     let jobs: JobRuntime
     var mirrorQueue: MirrorQueueStore { jobs.mirrorQueue }
+    var reconcileScans: ReconcileScanStore { jobs.reconcileScans }
     var reconcileConfirm: ReconcileConfirmStore { jobs.reconcileConfirm }
     var outfitLog: OutfitLogStore { jobs.outfitLog }
     var trimReplace: TrimReplaceStore { jobs.trimReplace }

@@ -8,6 +8,8 @@ struct MonthCardView: View {
     @ObservedObject var sortStore: SortStore
     /// Observed so the downloaded badge appears as a run completes a month.
     @ObservedObject var downloader: OfflineDownloader
+    /// Observed so the card shows the ambient Clean up state.
+    @ObservedObject var scans: ReconcileScanStore
     let month: MonthBucket
     /// Offline mode: unsorted items of this month that are downloaded, shown
     /// in place of the remaining count. nil when offline mode is off.
@@ -27,6 +29,24 @@ struct MonthCardView: View {
     private var isDownloaded: Bool {
         let ids = month.assets.filter { $0.mediaType == .image && sortStore.state(for: $0) == .unsorted }.map(\.localIdentifier)
         return !ids.isEmpty && ids.allSatisfy { downloader.isDone($0, quality: .screen) }
+    }
+
+    /// The seeded UI-test launches have no server: they open the review screen directly.
+    private var seededReview: Bool {
+        #if DEBUG
+        ReconcileSeed.isEnabled || ReconcileSeed.isScanningEnabled
+        #else
+        false
+        #endif
+    }
+
+    private var scanText: String? {
+        switch scans.states[month.key] {
+        case nil: return nil
+        case .uploading?, .scanning?: return "Cleaning up \(month.monthAbbreviation)…"
+        case .ready(let n)?: return "\(n) to review"
+        case .failed?: return "Cleanup failed"
+        }
     }
 
     // Portrait ~2:3 per PARITY.md.
@@ -66,7 +86,10 @@ struct MonthCardView: View {
                         Text(month.monthAbbreviation)
                             .font(.headline)
                             .foregroundStyle(.white)
-                        if let offlineCount {
+                        if let scanText {
+                            Text(scanText).font(.caption.bold()).foregroundStyle(.yellow)
+                                .accessibilityIdentifier("month.cleanupState.\(month.key)")
+                        } else if let offlineCount {
                             Text("\(offlineCount)").font(.subheadline).foregroundStyle(.white.opacity(0.85))
                         } else if isSorted {
                             Text("Sorted").font(.subheadline.bold()).foregroundStyle(.green)
@@ -118,9 +141,14 @@ struct MonthCardView: View {
                 // AppState.reconcileMonth is the single presentation trigger
                 // MyLifeView's second fullScreenCover observes.
                 Button {
-                    appState.reconcileMonth = month
+                    if scans.isReady(month.key) || seededReview {
+                        appState.reconcileMonth = month
+                    } else {
+                        // Ambient: persists the manifest and returns at once.
+                        scans.start(month: month.key, assets: appState.photoLibrary.reconcileManifest(for: month))
+                    }
                 } label: {
-                    Label("Clean up Google", systemImage: "trash.circle")
+                    Label(scans.isReady(month.key) ? "Review Google clean up" : "Clean up Google", systemImage: "trash.circle")
                 }
                 .accessibilityIdentifier("month.cleanUpGoogle")
             }

@@ -147,17 +147,18 @@ final class ReconcileViewModel: ObservableObject {
     /// the caller (PhotoLibraryService.reconcileManifest) and passed in, so
     /// the PhotoKit work happens at presentation time in the view's `.task`
     /// rather than in this VM's init.
-    func load(manifestAssets: [ReconcileManifestAsset]) async {
+    func load(manifestAssets: [ReconcileManifestAsset], skipManifestPost: Bool = false) async {
         state = .loading
         do {
             #if DEBUG
             // The seeded UI-test path has no server: skip the manifest POST
             // and let the injected canned provider stand in for both steps.
-            let skipManifestPost = ReconcileSeed.isEnabled || ReconcileSeed.isScanningEnabled
+            let seeded = ReconcileSeed.isEnabled || ReconcileSeed.isScanningEnabled
             #else
-            let skipManifestPost = false
+            let seeded = false
             #endif
-            if !skipManifestPost {
+            // skipManifestPost: the ambient scan already uploaded this manifest and the server holds the result.
+            if !seeded && !skipManifestPost {
                 try await ReconcileClient.postManifest(month: monthKey, assets: manifestAssets)
             }
 

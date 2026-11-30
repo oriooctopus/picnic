@@ -75,7 +75,9 @@ struct ReconcileReviewView: View {
             }
         }
         .task {
-            await viewModel.load(manifestAssets: appState.photoLibrary.reconcileManifest(for: month))
+            let ready = appState.reconcileScans.isReady(month.key)
+            appState.reconcileScans.dismiss(month.key)
+            await viewModel.load(manifestAssets: appState.photoLibrary.reconcileManifest(for: month), skipManifestPost: ready)
         }
         .overlay {
             if let enlarged = enlargedItem {

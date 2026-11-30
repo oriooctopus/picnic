@@ -4,8 +4,9 @@ import Foundation
 /// screen never shows `Error Domain=NSURLErrorDomain Code=-1009 ...`.
 enum ReconcileErrorMessage {
     static func plain(_ error: Error) -> String {
-        if error is URLError {
-            return "Can't reach the Picnic server. Check that this phone is online and on Tailscale."
+        if let urlError = error as? URLError {
+            // The code (-1003 host not found, -1001 timeout, -1009 offline, -1004 can't connect) is what tells the causes apart.
+            return "Can't reach the Picnic server (\(urlError.code.rawValue)). Check that this phone is online and on Tailscale."
         }
         if case MirrorClientError.badStatus(let code) = error {
             switch code {

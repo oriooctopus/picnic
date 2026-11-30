@@ -12,6 +12,7 @@ import SwiftData
 final class JobRuntime {
     let mirrorQueue: MirrorQueueStore
     let reconcileConfirm: ReconcileConfirmStore
+    let reconcileScans: ReconcileScanStore
     let outfitLog: OutfitLogStore
     let trimReplace: TrimReplaceStore
     let drainCoordinator: DrainCoordinator
@@ -25,6 +26,7 @@ final class JobRuntime {
         reconcileSend: @escaping (ReconcileConfirmJob) async throws -> Void = { job in
             _ = try await ReconcileClient.confirm(month: job.month, ids: job.googleIds, phoneDeleted: job.phoneIndexes)
         },
+        reconcileScans injectedScans: ReconcileScanStore? = nil,
         outfitUpload: @escaping (OutfitImportJob) async throws -> Void = OutfitUploader().upload,
         outfitRemove: @escaping (OutfitImportJob) async throws -> Void = OutfitUploader().remove,
         trimReplace injectedTrimReplace: TrimReplaceStore? = nil,
@@ -41,6 +43,8 @@ final class JobRuntime {
             context: context, send: reconcileSend, existingAssetIDs: existingAssetIDs, now: now
         )
         let outfit = OutfitLogStore(context: context, upload: outfitUpload, remove: outfitRemove, now: now)
+        let scans = injectedScans ?? ReconcileScanStore()
+        reconcileScans = scans
         mirrorQueue = mirror
         reconcileConfirm = reconcile
         outfitLog = outfit
@@ -53,7 +57,8 @@ final class JobRuntime {
             async let r: Void = reconcile.drain(ignoreBackoff: ignoreBackoff)
             async let o: Void = outfit.drainQueue(ignoreBackoff: ignoreBackoff)
             async let t: Void = trimReplace.drain(ignoreBackoff: ignoreBackoff)
-            _ = await (m, r, o, t)
+            async let c: Void = scans.drain()
+            _ = await (m, r, o, t, c)
         })
     }
 

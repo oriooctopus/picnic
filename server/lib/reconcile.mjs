@@ -278,6 +278,20 @@ export class ReconcileStore {
     return existsSync(p) && readFileSync(p, 'utf8') === String(SCAN_VERSION);
   }
 
+  pushedPath(month) {
+    return join(this.monthDir(month), 'pushed');
+  }
+
+  /** True once this scan's "ready" push went out (cleared by resetForRescan, so the next scan may push again). */
+  wasPushed(month) {
+    return existsSync(this.pushedPath(month));
+  }
+
+  markPushed(month) {
+    mkdirSync(this.monthDir(month), { recursive: true });
+    writeFileSync(this.pushedPath(month), new Date().toISOString());
+  }
+
   /** null when no status has been written for this month yet. */
   loadStatus(month) {
     const p = this.statusPath(month);
@@ -381,6 +395,7 @@ export class ReconcileStore {
    * status.json/manifest.json -- the caller overwrites those right after.
    */
   resetForRescan(month) {
+    rmSync(this.pushedPath(month), { force: true });
     rmSync(this.candidatesPath(month), { force: true });
     rmSync(this.matchedPath(month), { force: true });
     rmSync(this.thumbsDir(month), { recursive: true, force: true });

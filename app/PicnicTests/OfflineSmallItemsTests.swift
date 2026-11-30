@@ -47,7 +47,7 @@ final class OfflineSmallItemsTests: XCTestCase {
 
     func testReconcileErrorsMapToPlainSentences() {
         XCTAssertEqual(ReconcileErrorMessage.plain(URLError(.notConnectedToInternet)),
-                       "Can't reach the Picnic server. Check that this phone is online and on Tailscale.")
+                       "Can't reach the Picnic server (-1009). Check that this phone is online and on Tailscale.")
         XCTAssertEqual(ReconcileErrorMessage.plain(MirrorClientError.badStatus(403)),
                        "The Picnic server refused this app's access token.")
         XCTAssertEqual(ReconcileErrorMessage.plain(MirrorClientError.badStatus(502)),

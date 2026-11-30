@@ -163,7 +163,7 @@ struct MyLifeView: View {
 
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                             ForEach(entry.months) { month in
-                                MonthCardView(sortStore: appState.sortStore, downloader: appState.offlineDownloader, month: month,
+                                MonthCardView(sortStore: appState.sortStore, downloader: appState.offlineDownloader, scans: appState.reconcileScans, month: month,
                                               offlineCount: offlineCounts?[month.key])
                                     .environmentObject(appState)
                                     .onTapGesture { selectedMonth = month }

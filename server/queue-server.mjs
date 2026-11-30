@@ -323,13 +323,40 @@ const runningReconcileScans = new Map();
  * `spawn(process.execPath, ['-e', 'process.exit(1)'])`) instead of needing a
  * real worker.mjs/CDP/browser crash. Exported for that test.
  */
-export function attachReconcileExitHandler(child, mode, month, logPath) {
+export function attachReconcileExitHandler(child, mode, month, logPath, push = pushScanReady) {
   child.on('exit', (code, signal) => {
-    if (code === 0) return;
+    if (code === 0) {
+      // One push per finished scan, never on failure/retry. The marker is written
+      // BEFORE sending so a failed send is never retried into a second push.
+      if (mode === 'scan' && reconcile.loadStatus(month) === 'ready' && !reconcile.wasPushed(month)) {
+        reconcile.markPushed(month);
+        Promise.resolve(push(month, reconcile.listCandidates(month).length)).catch((err) =>
+          console.error(`[reconcile] scan-ready push for ${month} failed: ${err.message}`));
+      }
+      return;
+    }
     const reason = signal ? `killed by signal ${signal}` : `exited with code ${code}`;
     reconcile.saveStatus(month, 'failed');
     reconcile.saveError(month, `reconcile ${mode} worker ${reason} — see ${logPath}`);
   });
+}
+
+const PUSH_URL = process.env.PICNIC_PUSH_URL || 'http://127.0.0.1:8302/push/send';
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Phone push for a finished scan ("Nov: 12 to review") via the location-server's localhost /push/send. Throws on a non-2xx. */
+export async function pushScanReady(month, count) {
+  const label = MONTH_NAMES[Number(month.slice(5, 7)) - 1];
+  const res = await fetch(PUSH_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Picnic',
+      body: count === 0 ? `${label}: nothing to review` : `${label}: ${count} to review`,
+      data: { picnicReconcile: month },
+    }),
+  });
+  if (!res.ok) throw new Error(`push/send returned HTTP ${res.status}`);
 }
 
 /**
