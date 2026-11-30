@@ -39,7 +39,7 @@ final class ReconcileScanStore: ObservableObject {
     private var draining = false
     private var drainAgain = false
 
-    static var defaultDirectory: URL {
+    nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ReconcileScans", isDirectory: true)
     }
