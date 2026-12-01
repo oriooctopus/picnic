@@ -93,6 +93,29 @@ final class DeckGateWiringTests: XCTestCase {
         XCTAssertTrue(PicnicSwipeCard.allowsDeleteSwipe(deleteBlocked: false))
     }
 
+    func testPinchZoomKeepsAnchorUnderFingersAndClamps() {
+        let center = CGPoint(x: 150, y: 200)
+        let anchor = CGPoint(x: 60, y: 90)
+        let location = CGPoint(x: 100, y: 120)
+        let t = PicnicSwipeCard.zoomTransform(scale: 3, anchor: anchor, location: location, center: center)
+        // UIKit applies a view transform about its center.
+        let mapped = CGPoint(x: anchor.x - center.x, y: anchor.y - center.y).applying(t)
+        XCTAssertEqual(mapped.x + center.x, location.x, accuracy: 0.001, "the pinched photo point must stay under the fingers")
+        XCTAssertEqual(mapped.y + center.y, location.y, accuracy: 0.001)
+        XCTAssertEqual(t.a, 3, accuracy: 0.001)
+        XCTAssertEqual(PicnicSwipeCard.zoomTransform(scale: 0.3, anchor: anchor, location: anchor, center: center), .identity,
+                       "pinching in past 1x must not shrink the photo")
+        XCTAssertEqual(PicnicSwipeCard.zoomTransform(scale: 50, anchor: center, location: center, center: center).a,
+                       PicnicSwipeCard.maxZoom, accuracy: 0.001)
+    }
+
+    func testCardHasPinchAndOneFingerSwipe() {
+        let c = card(deleteBlocked: false)
+        XCTAssertTrue(c.hasPinchZoom, "the card must carry the pinch-zoom recognizer")
+        XCTAssertEqual(c.swipePanMaxTouches, 1, "two-finger pinch must not drag (and possibly sort) the card")
+        XCTAssertFalse(c.isZoomed)
+    }
+
     func testCardShowsBadgeOnlyWhenTold() {
         XCTAssertTrue(card(deleteBlocked: false, badge: true).isICloudBadgeVisible, "showsICloudBadge: true must show the badge")
         XCTAssertFalse(card(deleteBlocked: false, badge: false).isICloudBadgeVisible)

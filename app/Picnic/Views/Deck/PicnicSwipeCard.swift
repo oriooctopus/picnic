@@ -177,6 +177,22 @@ final class PicnicSwipeCard: SwipeCard {
     private var deleteBlocked = false
     private var lastTranslation: CGSize = .zero
 
+    /// Pinch-to-zoom: hold-to-peek, not a persistent zoom. The photo scales
+    /// around the pinch point and follows the fingers while they're down,
+    /// then springs back on release. A zoom that stuck after release would
+    /// need its own one-finger pan, which collides with the swipe pan that
+    /// sorts the photo; peek zoom keeps every one-finger gesture meaning
+    /// exactly what it did before.
+    private lazy var pinchRecognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch))
+    private var longPressRecognizer: UILongPressGestureRecognizer?
+    /// Pinch centroid in `dragView` coordinates when the pinch began: the
+    /// photo point that stays under the fingers.
+    private var pinchAnchor: CGPoint = .zero
+    /// Guessed, not measured: 5x is enough to check focus and faces on a
+    /// 12MP photo without showing mush from the screen-sized decode.
+    static let maxZoom: CGFloat = 5
+    static let holdsZoomForTests = ProcessInfo.processInfo.arguments.contains("--hold-pinch-zoom")
+
     private let comparePill: UIButton = {
         var config = UIButton.Configuration.filled()
         config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.55)
@@ -261,6 +277,13 @@ final class PicnicSwipeCard: SwipeCard {
         comparePill.accessibilityIdentifier = "deck.comparePill"
         comparePill.addTarget(self, action: #selector(handleCompareTap), for: .touchUpInside)
 
+        // Clip to the card's rounded box so a zoomed photo stays inside the
+        // card instead of spilling over the header and filmstrip. Safe for
+        // everything else in dragView: badges, pill and remote border all
+        // sit inside its bounds, and the border uses the same 24pt radius.
+        dragView.clipsToBounds = true
+        dragView.layer.cornerRadius = 24
+
         // NOT `isAccessibilityElement = true` on self: that makes the whole
         // card one opaque AX element and UIKit stops descending into its
         // subviews entirely, so `comparePill` (a UIButton subview) becomes
@@ -280,6 +303,13 @@ final class PicnicSwipeCard: SwipeCard {
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
         longPress.minimumPressDuration = 0.35
         addGestureRecognizer(longPress)
+        longPressRecognizer = longPress
+
+        // One-finger only for the swipe pan: without this, a pinch's two
+        // fingers also drive Shuffle's pan and the card drags (and can
+        // commit a keep/delete) while zooming.
+        panGestureRecognizer.maximumNumberOfTouches = 1
+        addGestureRecognizer(pinchRecognizer)
 
         // Secondary tuning on top of the `isResettingDrag` fix above (which
         // was the actual cause of the reported snap): Shuffle's defaults
@@ -306,8 +336,15 @@ final class PicnicSwipeCard: SwipeCard {
         if dragView.transform.isIdentity && !isResettingDrag {
             dragView.frame = bounds
         }
-        imageView.frame = dragView.bounds
-        videoLayerView.frame = dragView.bounds
+        // bounds + center, not .frame: these two carry the pinch-zoom
+        // transform, and setting .frame on a transformed view is undefined
+        // (a relayout mid-pinch would snap the zoom away).
+        let fill = CGRect(origin: .zero, size: dragView.bounds.size)
+        let mid = CGPoint(x: dragView.bounds.midX, y: dragView.bounds.midY)
+        imageView.bounds = fill
+        imageView.center = mid
+        videoLayerView.bounds = fill
+        videoLayerView.center = mid
         remoteBorderView.frame = dragView.bounds
         // Corner badges anchor to the photo as drawn, not to the card box: the
         // image is aspect-fit, so a 3:4 photo in the 4:5 card leaves black side
@@ -432,6 +469,56 @@ final class PicnicSwipeCard: SwipeCard {
     }
 
     @objc private func handleCompareTap() { onCompare?() }
+
+    /// Transform (about the view's center, as UIKit applies it) that scales
+    /// by `scale` and keeps the content point that was at `anchor` under
+    /// `location` — so the photo zooms where the fingers are and follows a
+    /// two-finger drag. Clamped to 1...maxZoom so it never shrinks the photo.
+    static func zoomTransform(scale: CGFloat, anchor: CGPoint, location: CGPoint, center: CGPoint) -> CGAffineTransform {
+        let s = min(max(scale, 1), maxZoom)
+        let tx = location.x - center.x - s * (anchor.x - center.x)
+        let ty = location.y - center.y - s * (anchor.y - center.y)
+        return CGAffineTransform(translationX: tx, y: ty).scaledBy(x: s, y: s)
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        let center = CGPoint(x: dragView.bounds.midX, y: dragView.bounds.midY)
+        switch recognizer.state {
+        case .began:
+            pinchAnchor = recognizer.location(in: dragView)
+            // Cancel a long press that might fire while the fingers rest
+            // (it opens the live-photo player). Toggling isEnabled is the
+            // UIKit way to cancel an in-flight recognizer.
+            longPressRecognizer?.isEnabled = false
+            longPressRecognizer?.isEnabled = true
+            setZoom(.identity)
+        case .changed:
+            // With a single finger lifted mid-pinch, location is that one
+            // finger's point; the photo then jumps to follow it, which reads
+            // fine and is what Photos.app does too.
+            setZoom(Self.zoomTransform(scale: recognizer.scale, anchor: pinchAnchor,
+                                       location: recognizer.location(in: dragView), center: center))
+        default:
+            // UI-test hook: XCUITest's pinch always lifts its fingers, so a
+            // screenshot could never catch the zoom without holding it.
+            if Self.holdsZoomForTests { return }
+            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85,
+                           initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                self.setZoom(.identity)
+            }
+        }
+    }
+
+    /// Photo and video layer zoom together; badges stay put.
+    private func setZoom(_ transform: CGAffineTransform) {
+        imageView.transform = transform
+        videoLayerView.transform = transform
+    }
+
+    /// Test hooks: the pinch wiring and whether the photo is zoomed.
+    var hasPinchZoom: Bool { gestureRecognizers?.contains(pinchRecognizer) == true }
+    var swipePanMaxTouches: Int { panGestureRecognizer.maximumNumberOfTouches }
+    var isZoomed: Bool { !imageView.transform.isIdentity }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
         if recognizer.state == .began { onLongPress?() }
