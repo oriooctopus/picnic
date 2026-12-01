@@ -99,6 +99,7 @@ OPTIONAL = [
     # Offline download screen (test57).
     "download-setup", "download-progress", "mylife-downloaded", "download-month-sheet", "download-grid-limited", "99-final-test57OfflineDownloadFlow",
     "54-mylife-header", "54-utilities-header", "99-final-test54HeadersHaveNoStreakOrGift",
+    "60-pinch-before", "60-pinch-after", "99-final-test60DeckPinchZoomsPhoto",
 ]
 
 EXPECTED = REQUIRED + OPTIONAL

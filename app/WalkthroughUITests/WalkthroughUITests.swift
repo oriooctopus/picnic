@@ -4264,4 +4264,15 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertTrue(loading.waitForExistence(timeout: 20), "Loaded-only with nothing loaded should show the loading state")
         capture("loaded-only-loading")
     }
+
+    /// Pinch on the deck card must zoom the photo. Asserted on pixels by the
+    /// workflow/offline diff of 60-pinch-before vs 60-pinch-after, not on frames.
+    func test60DeckPinchZoomsPhoto() throws {
+        relaunch(withExtraArguments: ["--hold-pinch-zoom"])
+        XCTAssertTrue(app.staticTexts["My life"].waitForExistence(timeout: 30))
+        let deckCard = openMayDeck()
+        capture("60-pinch-before")
+        deckCard.pinch(withScale: 3, velocity: 1)
+        capture("60-pinch-after")
+    }
 }
