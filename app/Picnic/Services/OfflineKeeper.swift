@@ -11,8 +11,9 @@ import UIKit
 /// probes each unsorted photo with the same network-off check the deck uses
 /// (`LocalAvailability.probeOne`, warm copies NOT counted), and downloads the
 /// missing ones the way `DeckPrefetcher` does, until `targetCount` are on the
-/// device or the library runs out. Results are discarded: PhotoKit's own store
-/// is the goal.
+/// device or the library runs out. Download results are discarded: PhotoKit's
+/// own store is the goal. The pass then pre-renders the deck placeholders
+/// (`WarmThumbCache`) for the newest `warmCount` of them.
 ///
 /// Foreground starts only (`setActive`), 2 requests at a time so it doesn't
 /// fight an open deck's prefetcher, restarted whenever the months change (a
@@ -33,6 +34,15 @@ final class OfflineKeeper: ObservableObject {
     /// the missing ones to reach the target, so a library with 20k unsorted
     /// photos is never probed past the point where 300 are secured.
     static let batchSize = 50
+    /// Of the secured photos, how many (newest-first) also get their deck
+    /// placeholder pre-rendered into `WarmThumbCache`. The user's ask: "pre-process
+    /// 150 of these photos at a time as part of the ambient offline download."
+    /// Matches the deck's own 150-ahead prefetch window (DeckPrefetcher). Before
+    /// this, placeholders were only rendered while a deck was open, so the first
+    /// cards of a freshly opened month still waited on a PhotoKit decode.
+    /// Each pass tops it back up: sorted photos drop out of `candidates` (and
+    /// DeckView purges their files after a day), so the next 150 move in.
+    static let warmCount = 150
 
     /// Unsorted full-quality photos secured so far in the current pass.
     @Published private(set) var availableCount = 0
@@ -56,6 +66,12 @@ final class OfflineKeeper: ObservableObject {
         let have = ordered.filter { available.contains($0) }.count
         let need = max(0, target - have)
         return Array(ordered.filter { !available.contains($0) }.prefix(need))
+    }
+
+    /// Which ids to pre-render: the first `limit` of `ordered` that are on the
+    /// device. Pure, so it is unit-tested.
+    nonisolated static func idsToWarm(ordered: [String], available: Set<String>, limit: Int) -> [String] {
+        Array(ordered.filter { available.contains($0) }.prefix(limit))
     }
 
     func setActive(_ active: Bool) {
@@ -148,6 +164,13 @@ final class OfflineKeeper: ObservableObject {
             availableCount = available.count
             if !downloaded.isEmpty { onAvailable(Array(downloaded)) }
         }
+        // After the floor is secured, so the downloads that make photos usable
+        // offline come first. Only on-device photos are warmed, so this never
+        // starts a fresh iCloud fetch; warmCache skips ids already on disk, so
+        // a restarted pass (every sort restarts it) only renders the newcomers.
+        guard !Task.isCancelled else { return }
+        let warmIDs = Set(Self.idsToWarm(ordered: ordered, available: available, limit: Self.warmCount))
+        await ThumbnailLoader.warmCache(for: candidates.filter { warmIDs.contains($0.localIdentifier) })
     }
 
     /// Ids in `assets` for which `work` returned true, run `maxConcurrent` at a
