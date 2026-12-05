@@ -22,6 +22,17 @@ enum RemoteDisplayCache {
     /// Must stay above the window or trim() evicts files just downloaded.
     static let maxFiles = 1024
 
+    /// The 750-card prefetch runs on its OWN session, so its own connection
+    /// pool. On URLSession.shared its 4 parallel ~0.6 MB downloads held every
+    /// connection to the box; on LTE the filmstrip thumbnails and the decision
+    /// POSTs (same host) queued behind them until they timed out, which showed
+    /// as gray filmstrip cells and a growing "unsent" count.
+    static let prefetchSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 4 // = DeckPrefetcher.remoteMaxInFlight (main-actor isolated, so not readable here)
+        return URLSession(configuration: config)
+    }()
+
     private static let decoded: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
         cache.countLimit = 3
@@ -49,14 +60,14 @@ enum RemoteDisplayCache {
     /// Ensures the encoded bytes are on disk. Used by the prefetcher: no decode,
     /// so the wide window costs disk, not RAM. Throws on transport/HTTP failure.
     static func prefetch(_ url: URL) async throws {
-        _ = try await data(for: url)
+        _ = try await data(for: url, session: prefetchSession)
     }
 
     /// Decoded, display-ready image (decoded off the main thread so the swipe
     /// does not hitch on first draw).
     static func image(url: URL) async throws -> UIImage {
         if let hit = decoded.object(forKey: url as NSURL) { return hit }
-        let bytes = try await data(for: url)
+        let bytes = try await data(for: url, session: .shared)
         let image = try await Task.detached(priority: .userInitiated) { () throws -> UIImage in
             guard let raw = UIImage(data: bytes) else { throw RemoteAlbumError.undecodableImage }
             return raw.preparingForDisplay() ?? raw
@@ -65,7 +76,7 @@ enum RemoteDisplayCache {
         return image
     }
 
-    private static func data(for url: URL) async throws -> Data {
+    private static func data(for url: URL, session: URLSession) async throws -> Data {
         let path = file(for: url)
         if let cached = try? Data(contentsOf: path) {
             // Touch so trimming evicts least-recently-USED, not oldest-written.
@@ -77,18 +88,18 @@ enum RemoteDisplayCache {
         if url.scheme == RemoteAlbumFixtures.displayScheme {
             bytes = RemoteAlbumFixtures.displayImage(for: url).jpegData(compressionQuality: 0.9)!
         } else {
-            bytes = try await download(url)
+            bytes = try await download(url, session: session)
         }
         #else
-        bytes = try await download(url)
+        bytes = try await download(url, session: session)
         #endif
         try bytes.write(to: path, options: .atomic)
         trim()
         return bytes
     }
 
-    private static func download(_ url: URL) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(from: url)
+    private static func download(_ url: URL, session: URLSession) async throws -> Data {
+        let (data, response) = try await session.data(from: url)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw RemoteAlbumError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
         }

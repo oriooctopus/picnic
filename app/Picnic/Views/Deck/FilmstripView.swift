@@ -234,10 +234,18 @@ private struct FilmstripThumbnail: View {
                         for: asset, targetSize: CGSize(width: 72, height: 72)
                     )
                 case .remote(let remote):
-                    // Best-effort like the local branch's nil result: a cell
-                    // that fails to load just stays gray. The same URL is
-                    // fetched with errors surfaced when the card is current.
-                    image = try? await ThumbnailLoader.remoteImage(url: remote.thumbnailURL)
+                    // Retries until it loads: one failed fetch (a timeout on
+                    // a weak connection) used to leave the cell gray for good.
+                    // The task is cancelled when the cell scrolls away, which
+                    // ends the loop. Errors for the current card are surfaced
+                    // by DeckView, so none are shown here.
+                    while image == nil, !Task.isCancelled {
+                        if let loaded = try? await ThumbnailLoader.remoteImage(url: remote.thumbnailURL) {
+                            image = loaded
+                        } else {
+                            try? await Task.sleep(for: .seconds(3))
+                        }
+                    }
                 }
             }
         }
