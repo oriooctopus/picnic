@@ -71,6 +71,9 @@ test('decisions, listItems flags and counts', () => {
     [null, false, false],
   ]);
   assert.deepEqual(s.counts(), { total: 3, keep: 1, skip: 1, undecided: 1, downloaded: 1 });
+  s.setDecision('k2', null);
+  assert.equal(s.listItems()[1].decision, null, 'null clears a decision (undo)');
+  assert.deepEqual(s.counts(), { total: 3, keep: 1, skip: 0, undecided: 2, downloaded: 1 });
 });
 
 test('album routes: auth, ingest, list, decision, thumb, download-status', async () => {
@@ -86,6 +89,10 @@ test('album routes: auth, ingest, list, decision, thumb, download-status', async
   assert.equal((await post('/album/a1/decision', { mediaKey: 'k1', decision: 'bad' })).status, 400);
   assert.equal((await post('/album/a1/decision', { mediaKey: '../k1', decision: 'keep' })).status, 400);
   assert.equal((await post('/album/a1/decision', { mediaKey: 'zzz', decision: 'keep' })).status, 400);
+  assert.equal((await post('/album/a1/decision', { mediaKey: 'k2', decision: 'skip' })).status, 200);
+  const undone = await post('/album/a1/decision', { mediaKey: 'k2', decision: null });
+  assert.equal(undone.status, 200);
+  assert.deepEqual((await undone.json()).counts, { total: 2, keep: 1, skip: 0, undecided: 1, downloaded: 0 });
 
   const body = await (await fetch(`${base}/album/a1`, { headers: auth })).json();
   assert.deepEqual(body.counts, { total: 2, keep: 1, skip: 0, undecided: 1, downloaded: 0 });

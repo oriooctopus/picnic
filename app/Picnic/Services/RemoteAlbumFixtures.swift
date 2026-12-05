@@ -213,7 +213,7 @@ final class FixtureRemoteAlbumClient: RemoteAlbumClient {
         trims[mediaKey] = trim
     }
 
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision) async throws -> RemoteAlbumCounts {
+    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
         if let error = nextDecisionError {
             nextDecisionError = nil
             throw error

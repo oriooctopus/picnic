@@ -13,7 +13,7 @@ final class RemoteAlbumDeckTests: XCTestCase {
     /// Records every call so a test can assert exactly what reached the
     /// "server", and can be told to fail the next POST.
     final class FakeClient: RemoteAlbumClient {
-        var posted: [(mediaKey: String, decision: RemoteDecision)] = []
+        var posted: [(mediaKey: String, decision: RemoteDecision?)] = []
         var failNextPost = false
         var postedTrims: [(mediaKey: String, trim: RemoteTrim)] = []
         var failNextTrim = false
@@ -52,7 +52,7 @@ final class RemoteAlbumDeckTests: XCTestCase {
             postedTrims.append((mediaKey, trim))
         }
 
-        func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision) async throws -> RemoteAlbumCounts {
+        func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
             if unreachable { throw URLError(.notConnectedToInternet) }
             if let limit = postsUnreachableAfter, posted.count >= limit { throw URLError(.timedOut) }
             if failNextPost {
@@ -248,7 +248,6 @@ final class RemoteAlbumDeckTests: XCTestCase {
                        "remote left swipe must be .skipped, not .markedForDelete")
         XCTAssertTrue(rig.viewModel.pendingDeleteIDs.isEmpty,
                       "a remote skip must never show up as a pending PhotoKit delete")
-        XCTAssertTrue(rig.viewModel.undoStack.isEmpty, "remote decisions are server-owned; no local undo entry")
         XCTAssertTrue(rig.viewModel.isRemote, "sanity: this is a remote deck")
 
         await eventually("skip POSTed to the server") { !rig.client.posted.isEmpty }
@@ -261,6 +260,40 @@ final class RemoteAlbumDeckTests: XCTestCase {
         XCTAssertNil(rig.viewModel.commitError, "commit on a remote deck must be a silent no-op")
         let mirrorJobs = try rig.container.mainContext.fetch(FetchDescriptor<MirrorJobRecord>())
         XCTAssertTrue(mirrorJobs.isEmpty, "a remote left swipe must never enqueue a mirror job")
+    }
+
+    /// The undo button in the shared-album deck: one tap returns to the
+    /// swiped card, unsorted, and clears the decision on the server.
+    func testUndoAfterRemoteSwipeClearsServerDecisionAndReturnsToCard() async throws {
+        let rig = try await makeRig()
+        let swiped = try XCTUnwrap(rig.viewModel.currentItem)
+        rig.viewModel.markKept()
+        await eventually("keep POSTed") { rig.client.posted.count == 1 }
+        XCTAssertFalse(rig.viewModel.undoStack.isEmpty, "a remote swipe must be undoable")
+
+        rig.viewModel.undo()
+
+        XCTAssertEqual(rig.store.state(forID: swiped.id), .unsorted, "undo must show the card unsorted at once")
+        XCTAssertEqual(rig.viewModel.currentItem?.id, swiped.id, "undo must go back to the swiped card")
+        await eventually("undo POSTed") { rig.client.posted.count == 2 }
+        XCTAssertEqual(rig.client.posted[1].mediaKey, swiped.remoteItem?.mediaKey)
+        XCTAssertNil(rig.client.posted[1].decision, "undo must clear the decision on the server")
+    }
+
+    /// Offline undo replaces the queued swipe with "undecided", so the
+    /// reconnect flush never sends the undone keep.
+    func testOfflineUndoReplacesQueuedSwipe() async throws {
+        let rig = try await makeRig()
+        rig.viewModel.isOffline = { true }
+        let swiped = try XCTUnwrap(rig.viewModel.currentItem)
+        rig.viewModel.markKept()
+        rig.viewModel.undo()
+
+        XCTAssertEqual(rig.store.state(forID: swiped.id), .unsorted)
+        let pending = try rig.service.pending()
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertNil(pending.first?.decision, "the outbox must hold the undo, not the undone keep")
+        XCTAssertEqual(rig.viewModel.remoteCounts?.keep, 1, "counter must move back after an offline undo")
     }
 
     func testRightSwipeKeepsOnServer() async throws {

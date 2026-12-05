@@ -1,7 +1,7 @@
 /**
  * Remote album triage storage: one directory per Google Photos shared album,
  *   <root>/<albumId>/items.json      [{mediaKey, thumbUrl, width, height, captureMs}]
- *   <root>/<albumId>/decisions.json  {mediaKey: 'keep'|'skip'}
+ *   <root>/<albumId>/decisions.json  {mediaKey: 'keep'|'skip'}  (absent = undecided)
  *   <root>/<albumId>/thumbs/<mediaKey>.jpg
  *   <root>/<albumId>/display/<mediaKey>.jpg  (=w2048-h2048 card-size rendition; thumbs stay 512px for the filmstrip)
  *   <root>/<albumId>/full/<mediaKey>.<ext>
@@ -137,12 +137,14 @@ export class AlbumStore {
     return trims[mediaKey];
   }
 
+  /** decision null clears it (the app's undo back to undecided). */
   setDecision(mediaKey, decision) {
     assertId('mediaKey', mediaKey);
-    if (!DECISIONS.has(decision)) throw new Error(`invalid decision: ${JSON.stringify(decision)}`);
+    if (decision !== null && !DECISIONS.has(decision)) throw new Error(`invalid decision: ${JSON.stringify(decision)}`);
     if (!this.loadItems().some((i) => i.mediaKey === mediaKey)) throw new Error(`unknown mediaKey: ${mediaKey}`);
     const decisions = this.loadDecisions();
-    decisions[mediaKey] = decision;
+    if (decision === null) delete decisions[mediaKey];
+    else decisions[mediaKey] = decision;
     writeFileSync(join(this.dir, 'decisions.json'), JSON.stringify(decisions));
   }
 

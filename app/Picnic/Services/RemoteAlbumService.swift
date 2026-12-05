@@ -16,10 +16,10 @@ struct RemoteAlbumCounts: Codable, Equatable {
     let undecided: Int
     let downloaded: Int
 
-    /// These counts with one item moved from `previous` (nil = undecided) to
-    /// `decision`. Used for a decision the server has not seen yet (made
+    /// These counts with one item moved from `previous` to `decision` (nil =
+    /// undecided on both sides). Used for a decision the server has not seen yet (made
     /// offline), so the "N kept · M left" counter still moves on each swipe.
-    func applying(_ decision: RemoteDecision, replacing previous: RemoteDecision?) -> RemoteAlbumCounts {
+    func applying(_ decision: RemoteDecision?, replacing previous: RemoteDecision?) -> RemoteAlbumCounts {
         func delta(_ d: RemoteDecision?) -> Int { (decision == d ? 1 : 0) - (previous == d ? 1 : 0) }
         return RemoteAlbumCounts(total: total, keep: keep + delta(.keep), skip: skip + delta(.skip),
                                  undecided: undecided + delta(nil), downloaded: downloaded)
@@ -99,7 +99,7 @@ struct RemoteAlbumSnapshot: Codable {
 /// `HTTPRemoteAlbumClient`.
 protocol RemoteAlbumClient {
     func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision) async throws -> RemoteAlbumCounts
+    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts
     func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws
 }
 
@@ -194,14 +194,15 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         return RemoteAlbumSnapshot(counts: wire.counts, items: items)
     }
 
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision) async throws -> RemoteAlbumCounts {
+    /// `decision` nil clears the item's decision (an undo back to undecided).
+    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
         var request = URLRequest(url: Self.albumURL(albumId: albumId, path: "/decision"))
         request.timeoutInterval = Config.requestTimeout
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "mediaKey": mediaKey, "decision": decision.rawValue,
+            "mediaKey": mediaKey, "decision": decision.map { $0.rawValue as Any } ?? NSNull(),
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
         try Self.requireOK(response)
@@ -229,7 +230,8 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
 /// A decision made while the server was unreachable, waiting to be POSTed.
 struct PendingRemoteDecision: Codable, Equatable {
     let mediaKey: String
-    let decision: RemoteDecision
+    /// nil = an undo back to undecided.
+    let decision: RemoteDecision?
 }
 
 /// True for a failure that means "could not reach the server" (offline,
@@ -315,7 +317,7 @@ struct RemoteAlbumService {
 
     /// Queues a decision to send later; a newer decision for the same item
     /// replaces the older one.
-    func enqueue(_ decision: RemoteDecision, mediaKey: String) throws {
+    func enqueue(_ decision: RemoteDecision?, mediaKey: String) throws {
         let list = try pending().filter { $0.mediaKey != mediaKey }
             + [PendingRemoteDecision(mediaKey: mediaKey, decision: decision)]
         try write(list, to: pendingFile)
@@ -343,7 +345,7 @@ struct RemoteAlbumService {
             } catch where isUnreachable(error) {
                 break
             } catch {
-                rejected.append((entry, "Couldn't save \(entry.decision.rawValue): \(error)"))
+                rejected.append((entry, "Couldn't save \(entry.decision?.rawValue ?? "undo"): \(error)"))
             }
             // Re-read rather than drop the first element: a swipe made while
             // this POST was in flight may have appended to the file.
@@ -361,7 +363,7 @@ struct RemoteAlbumService {
         try await client.postTrim(albumId: albumId, mediaKey: mediaKey, trim: trim)
     }
 
-    func decide(mediaKey: String, _ decision: RemoteDecision) async throws -> RemoteAlbumCounts {
+    func decide(mediaKey: String, _ decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
         try await client.postDecision(albumId: albumId, mediaKey: mediaKey, decision: decision)
     }
 }

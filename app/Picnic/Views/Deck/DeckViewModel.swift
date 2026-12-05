@@ -17,6 +17,7 @@ import Combine
 /// the batch came from Compare, so `undo()` knows to also call
 /// `SortStore.unresolveGroup` and let Compare offer that group again.
 struct UndoEntry {
+    let id = UUID()
     struct Change {
         let assetID: String
         let previousState: SortState
@@ -369,6 +370,14 @@ final class DeckViewModel: ObservableObject {
             currentIndex = visibleItems.firstIndex { sortStore.state(forID: $0.id) == .unsorted } ?? 0
         } catch {
             remoteError = "\(error)"
+        }
+    }
+
+    private static func remoteDecision(_ state: SortState) -> RemoteDecision? {
+        switch state {
+        case .kept: return .keep
+        case .skipped: return .skip
+        default: return nil
         }
     }
 
@@ -741,31 +750,46 @@ final class DeckViewModel: ObservableObject {
         advanceOrSettle(afterSwipeOf: item)
     }
 
-    /// Remote-album swipe: writes the SortStore cache optimistically, advances
-    /// like a local swipe, and POSTs the decision. If the server is
-    /// unreachable the decision goes to the durable outbox and is sent on
-    /// reconnect (`flushRemotePending`). If the server ANSWERS with an error
-    /// the cache write is reverted and the deck goes back to that item, with
-    /// the error in `remoteError` (an alert): the server is the source of
-    /// truth, so the UI must not keep a decision the server refused. No undo
-    /// entry is ever pushed: the server API cannot un-decide, so `undoStack`
-    /// stays empty and DeckView's undo button stays disabled.
+    /// Remote-album swipe: writes the SortStore cache optimistically, pushes
+    /// an undo entry, advances like a local swipe, and sends the decision
+    /// (`sendRemote`).
     private func decideRemote(_ decision: RemoteDecision, on item: DeckItem) {
-        guard let remote, let remoteItem = item.remoteItem else { return }
+        guard remote != nil, item.remoteItem != nil else { return }
         let previous = sortStore.state(forID: item.id)
-        sortStore.setState(decision == .keep ? .kept : .skipped, forID: item.id, monthKey: monthKey)
+        let entry = UndoEntry(changes: [.init(assetID: item.id, previousState: previous)], compareGroupID: nil)
+        undoStack.append(entry)
+        sortStore.setState(Self.sortState(decision), forID: item.id, monthKey: monthKey)
         refresh(follow: nil)
         if visibleItems.indices.contains(currentIndex), visibleItems[currentIndex].id == item.id {
             advance()
         }
-        // Offline (known up front, or found out from the POST): the swipe
-        // stays and goes to the outbox; the counter moves locally. Skipping
-        // the POST when already offline avoids a timeout wait per swipe.
+        sendRemote(decision, for: item, replacing: previous) { [weak self] in
+            self?.undoStack.removeAll { $0.id == entry.id }
+        }
+    }
+
+    /// POSTs a remote decision (nil = back to undecided, from an undo). If
+    /// the server is unreachable the decision goes to the durable outbox and
+    /// is sent on reconnect (`flushRemotePending`). If the server ANSWERS
+    /// with an error the cache goes back to `previous` and the deck to that
+    /// item, with the error in `remoteError` (an alert): the server is the
+    /// source of truth, so the UI must not keep a decision it refused.
+    /// `onRevert` undoes the caller's undo-stack change. Sends run one after
+    /// another so an undo can never reach the server before the swipe it
+    /// reverses.
+    private func sendRemote(_ decision: RemoteDecision?, for item: DeckItem, replacing previous: SortState,
+                            onRevert: @escaping () -> Void) {
+        guard let remote, let remoteItem = item.remoteItem else { return }
+        let label = decision?.rawValue ?? "undo"
         func revert(_ message: String) {
             sortStore.setState(previous, forID: item.id, monthKey: monthKey, recordsActivity: false)
             refresh(follow: item.id)
+            onRevert()
             remoteError = message
         }
+        // Offline (known up front, or found out from the POST): the change
+        // stays and goes to the outbox; the counter moves locally. Skipping
+        // the POST when already offline avoids a timeout wait per swipe.
         func queue() {
             do {
                 try remote.enqueue(decision, mediaKey: remoteItem.mediaKey)
@@ -773,11 +797,13 @@ final class DeckViewModel: ObservableObject {
                 let was: RemoteDecision? = previous == .kept ? .keep : previous == .skipped ? .skip : nil
                 remoteCounts = remoteCounts?.applying(decision, replacing: was)
             } catch {
-                revert("Couldn't save \(decision.rawValue) offline: \(error)")
+                revert("Couldn't save \(label) offline: \(error)")
             }
         }
         if isOffline() { return queue() }
-        Task {
+        let prior = remoteSendTail
+        remoteSendTail = Task {
+            await prior?.value
             do {
                 remoteCounts = try await remote.decide(mediaKey: remoteItem.mediaKey, decision)
                 // The server is reachable again: send anything queued earlier.
@@ -785,10 +811,11 @@ final class DeckViewModel: ObservableObject {
             } catch where isUnreachable(error) {
                 queue()
             } catch {
-                revert("Couldn't save \(decision.rawValue): \(error)")
+                revert("Couldn't save \(label): \(error)")
             }
         }
     }
+    private var remoteSendTail: Task<Void, Never>?
 
     /// Marks every still-unsorted photo before the current one (in deck
     /// order) as kept, as one undo batch. The current photo stays unsorted.
@@ -902,8 +929,15 @@ final class DeckViewModel: ObservableObject {
         // writes, and exactly one refresh runs, against already-consistent
         // state, regardless of whether the batch has 1 change or several.
         for change in last.changes {
-            if orderedItems.contains(where: { $0.id == change.assetID }) {
-                sortStore.setState(change.previousState, forID: change.assetID, monthKey: monthKey)
+            guard let item = orderedItems.first(where: { $0.id == change.assetID }) else { continue }
+            let undone = sortStore.state(forID: change.assetID)
+            sortStore.setState(change.previousState, forID: change.assetID, monthKey: monthKey)
+            // A remote decision lives on the server: send the restored one
+            // (nil = undecided). A refused undo puts the entry back.
+            if item.isRemote {
+                sendRemote(Self.remoteDecision(change.previousState), for: item, replacing: undone) { [weak self] in
+                    self?.undoStack.append(last)
+                }
             }
         }
         // A Compare-confirm batch also resolved the group (markGroupResolved
