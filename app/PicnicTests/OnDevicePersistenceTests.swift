@@ -109,6 +109,48 @@ final class OnDevicePersistenceTests: XCTestCase {
         XCTAssertEqual(permitted, [OfflineKeeperBackground.taskIdentifier])
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String], ["processing"])
     }
+
+    /// The scan grows the id list while a size read is still running. The
+    /// older read's answer must still show (it used to be discarded, leaving
+    /// "Checking" up for the whole scan), and a stale read finishing after a
+    /// newer one must not overwrite it.
+    func testStorageMeterPublishesOlderReadWhileNewerIsPending() async {
+        let first = DispatchSemaphore(value: 0)
+        let second = DispatchSemaphore(value: 0)
+        let meter = OfflineStorageMeter(load: { missing in
+            // First read sizes ["a"]; second sizes ["a", "b"] (a not merged yet).
+            (missing.count == 1 ? first : second).wait()
+            return (Dictionary(uniqueKeysWithValues: missing.map { ($0, Int64(10)) }), 0)
+        })
+        meter.update(ids: ["a"])
+        meter.update(ids: ["a", "b"])
+        first.signal()
+        await waitUntil { meter.bytes != nil }
+        XCTAssertEqual(meter.bytes, 10, "the first read's total must show while the second is still running")
+        second.signal()
+        await waitUntil { meter.bytes == 20 }
+        XCTAssertEqual(meter.bytes, 20)
+    }
+
+    /// Polls `condition` for up to 2 s, so a regression fails instead of hanging.
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    func testStorageMeterIgnoresStaleReadFinishingLast() async {
+        let first = DispatchSemaphore(value: 0)
+        let meter = OfflineStorageMeter(load: { missing in
+            if missing.count == 1 { first.wait() }
+            return (Dictionary(uniqueKeysWithValues: missing.map { ($0, Int64(10)) }), 0)
+        })
+        meter.update(ids: ["a"])
+        meter.update(ids: ["a", "b"])
+        await waitUntil { meter.bytes != nil }
+        XCTAssertEqual(meter.bytes, 20)
+        first.signal()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(meter.bytes, 20, "the older read must not replace the newer total")
+    }
 }
 
 /// Probe closures are @Sendable, so the order they record needs a lock.

@@ -216,27 +216,45 @@ final class OfflineKeeper: ObservableObject {
 /// Bytes the offline photos take: the available unsorted photos' original
 /// sizes (PHAssetResource metadata) plus `WarmThumbCache`. Computed on a GCD
 /// queue like `OfflineDownloader.loadSizes`, since the reads block and starve
-/// the cooperative pool. `bytes` stays nil until the first answer, so the UI
-/// shows "Checking" rather than a wrong number.
+/// the cooperative pool. `bytes` stays nil until the first answer; the UI shows
+/// the photo count meanwhile, with a spinner where the size goes.
 @MainActor
 final class OfflineStorageMeter: ObservableObject {
     @Published private(set) var bytes: Int64?
     private var sizes: [String: Int64] = [:]
     private var generation = 0
+    /// Generation of the answer currently in `bytes`.
+    private var publishedGeneration = 0
 
+    /// Reads (per-photo sizes for the ids not yet sized, warm-cache total).
+    /// Blocking; injectable for tests.
+    typealias Load = @Sendable ([String]) -> ([String: Int64], Int)
+    private let load: Load
+
+    init(load: @escaping Load = { (OfflineDownloader.fileSizes($0), WarmThumbCache.totalBytes()) }) {
+        self.load = load
+    }
+
+    /// Starts a size read for `ids`. Load-bearing: a finished read publishes
+    /// whenever it is newer than what is shown, NOT only when it is the newest
+    /// read started. The scan grows the id list every 25 positives, faster than
+    /// a read over a few thousand photos finishes, so "newest only" discarded
+    /// every answer and the line sat on "Checking" for the whole scan (phone,
+    /// 2026-12-05, with hundreds of photos already counted in the grid).
     func update(ids: [String]) {
         generation += 1
         let myGeneration = generation
         let missing = ids.filter { sizes[$0] == nil }
+        let load = load
         Task {
             let (loaded, warm) = await withCheckedContinuation { (cont: CheckedContinuation<([String: Int64], Int), Never>) in
-                DispatchQueue.global(qos: .utility).async {
-                    cont.resume(returning: (OfflineDownloader.fileSizes(missing), WarmThumbCache.totalBytes()))
-                }
+                DispatchQueue.global(qos: .utility).async { cont.resume(returning: load(missing)) }
             }
             sizes.merge(loaded) { _, new in new }
-            // A newer update owns the answer; its own read will publish.
-            guard myGeneration == generation else { return }
+            // An older read finishing after a newer one has published must not
+            // overwrite it with a stale total.
+            guard myGeneration > publishedGeneration else { return }
+            publishedGeneration = myGeneration
             bytes = ids.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) } + Int64(warm)
         }
     }

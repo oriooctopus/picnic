@@ -81,17 +81,27 @@ struct MyLifeView: View {
         storageMeter.update(ids: offlineReadyIDs)
     }
 
-    /// `152 photos · 412 MB`, or Checking while the scan or the first size read
-    /// is still running with nothing to show yet (a stored count is shown at once).
+    /// `152 photos · 412 MB`. The count shows as soon as one is known (the
+    /// stored on-device ids seed it at launch); only the size waits on its
+    /// read, with a spinner in its place. "Checking" alone only while there is
+    /// no count at all (empty store, first scan running).
     private var offlineStorageLine: some View {
         let count = offlineReadyIDs.count
-        let checking = showsChecking || storageMeter.bytes == nil
-        let text = checking
-            ? "Checking"
-            : "\(count) photo\(count == 1 ? "" : "s") · \(ByteCountFormatter.string(fromByteCount: storageMeter.bytes ?? 0, countStyle: .file))"
+        let checking = showsChecking && count == 0
+        let countText = "\(count) photo\(count == 1 ? "" : "s")"
+        let text: String
+        if checking {
+            text = "Checking"
+        } else if let bytes = storageMeter.bytes {
+            text = "\(countText) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+        } else {
+            text = countText
+        }
+        let sizePending = !checking && storageMeter.bytes == nil
         return HStack(spacing: 8) {
             if checking { ProgressView().tint(.white) }
             Text(text)
+            if sizePending { ProgressView().tint(.white) }
         }
         .font(.subheadline)
         .foregroundStyle(.white.opacity(0.7))
