@@ -48,7 +48,10 @@ final class OfflineOnlyTests: XCTestCase {
 
     private var containers: [ModelContainer] = []
 
-    private func makeDeck(count: Int, decided: Set<Int> = []) async throws -> DeckViewModel {
+    /// `loadedOnly` nil leaves the key unset (the real default: on); the other
+    /// tests pin it off so they exercise offlineOnly / hideSorted alone.
+    private func makeDeck(count: Int, decided: Set<Int> = [], loadedOnly: Bool? = false) async throws -> DeckViewModel {
+        if let loadedOnly { UserDefaults.standard.set(loadedOnly, forKey: DeckViewModel.loadedOnlyDefaultsKey) }
         let container = try TestSupport.inMemoryContainer()
         let store = SortStore(context: container.mainContext)
         let client = Client(count: count, decided: decided)
@@ -74,11 +77,15 @@ final class OfflineOnlyTests: XCTestCase {
         XCTAssertEqual(vm.visibleItems.count, 6, "turning it off restores the full deck")
     }
 
-    func testLoadedOnlyDefaultsOnAndNeverFiltersRemoteItems() async throws {
-        let vm = try await makeDeck(count: 4)
+    func testLoadedOnlyDefaultsOnAndHidesRemoteItemsUntilAvailable() async throws {
+        let vm = try await makeDeck(count: 4, loadedOnly: nil)
         XCTAssertTrue(vm.loadedOnly, "unset key means on")
-        XCTAssertEqual(vm.visibleItems.count, 4, "remote items stream, so loaded-only must not hide them")
+        XCTAssertEqual(vm.visibleItems.count, 0, "remote items not on the phone are hidden")
+        vm.availability.markAvailable(id(1))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.visibleItems.map(\.id), [id(1)])
         vm.loadedOnly = false
+        XCTAssertEqual(vm.visibleItems.count, 4)
         XCTAssertFalse(DeckViewModel(remoteAlbum: RemoteAlbumService(albumId: "a", client: Client(count: 1)), title: "t",
                                      sortStore: SortStore(context: containers[0].mainContext)).loadedOnly,
                        "an explicit off persists")
