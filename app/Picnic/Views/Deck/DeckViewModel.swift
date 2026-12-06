@@ -518,7 +518,7 @@ final class DeckViewModel: ObservableObject {
         visibleItems = orderedItems.filter { item in
             (!hideSorted || (marks[item.id] ?? .unsorted) == .unsorted)
                 && (!offlineOnly || availability.isAvailable(item.id))
-                && (!loadedOnly || item.phAsset == nil || availability.isAvailable(item.id))
+                && (!loadedOnly || availability.isAvailable(item.id))
         }
 
         // Grouped over orderedItems, NOT visibleItems: a burst is defined by

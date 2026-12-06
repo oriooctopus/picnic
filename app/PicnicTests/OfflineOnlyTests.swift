@@ -217,8 +217,7 @@ final class DeckAvailabilityCoalesceTests: XCTestCase {
         let vm = DeckViewModel(remoteAlbum: RemoteAlbumService(albumId: "a", client: StubClient(items: items)),
                                title: "t", sortStore: store)
         await vm.loadRemote()
-        // Remote items have no phAsset, so loadedOnly keeps them all visible.
-        // offlineOnly makes visibility depend on availability.
+        // loadedOnly (on) and offlineOnly both hide remote items until available.
         vm.offlineOnly = true
         defer { UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey) }
         XCTAssertEqual(vm.visibleItems.count, 0)
@@ -231,6 +230,36 @@ final class DeckAvailabilityCoalesceTests: XCTestCase {
         XCTAssertEqual(vm.refreshCount - refreshesBefore, 1, "30 events coalesce into one refresh")
         XCTAssertEqual(vm.visibleItems.count, 30)
         XCTAssertEqual(vm.groupsComputeCount, groupsBefore, "availability alone must not regroup")
+    }
+
+    func testLoadedOnlyHidesRemoteItemsUntilTheirMediaIsOnThePhone() async throws {
+        let defaults = UserDefaults.standard
+        defer { defaults.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey) }
+        defaults.set(true, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+        RemoteVideoCache.removeAll()
+        let videoURL = FileManager.default.temporaryDirectory.appendingPathComponent("loadedonly-\(UUID().uuidString).mp4")
+        try Data("v".utf8).write(to: videoURL)
+        defer { try? FileManager.default.removeItem(at: videoURL); RemoteVideoCache.removeAll() }
+        let video = RemoteAlbumItem(albumId: "a", mediaKey: "v", captureMs: 1, width: 1, height: 1, decision: nil,
+                                    thumbnailURL: URL(string: "fixture://v")!, kind: .video, videoURL: videoURL)
+        let photo = RemoteAlbumItem(albumId: "a", mediaKey: "p", captureMs: 2, width: 1, height: 1, decision: nil,
+                                    thumbnailURL: URL(string: "fixture://p")!, kind: .photo)
+        let container = try TestSupport.inMemoryContainer()
+        let vm = DeckViewModel(remoteAlbum: RemoteAlbumService(albumId: "a", client: StubClient(items: [video, photo])),
+                               title: "t", sortStore: SortStore(context: container.mainContext))
+        await vm.loadRemote()
+        XCTAssertEqual(vm.visibleItems.count, 0, "loaded-only on: nothing is on the phone yet")
+
+        XCTAssertFalse(await LocalAvailability.probeOne(.remote(video), monthIndex: 0), "uncached video is not available")
+        try await RemoteVideoCache.prefetch(videoURL)
+        XCTAssertTrue(RemoteVideoCache.isCached(videoURL))
+        XCTAssertTrue(await LocalAvailability.probeOne(.remote(video), monthIndex: 0), "cached video is available")
+        vm.availability.markAvailable(video.id)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.visibleItems.map(\.id), [video.id], "only the cached video shows")
+
+        vm.loadedOnly = false
+        XCTAssertEqual(vm.visibleItems.count, 2, "loaded-only off shows everything")
     }
 
     private struct StubClient: RemoteAlbumClient {

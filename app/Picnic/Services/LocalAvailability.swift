@@ -113,9 +113,13 @@ final class LocalAvailability {
         #endif
         switch item {
         case .remote(let remote):
-            // Videos stream from the server and are never cached to disk, so a
-            // remote video is never available offline.
-            guard !remote.isVideo, let url = remote.displayURL else { return false }
+            // A remote video is on the device once its whole file is in
+            // RemoteVideoCache; with no server copy yet it never is.
+            if remote.isVideo {
+                guard let url = remote.videoURL else { return false }
+                return RemoteVideoCache.isCached(url)
+            }
+            guard let url = remote.displayURL else { return false }
             return RemoteDisplayCache.isCached(url)
         case .local(let asset):
             if asset.mediaType == .video { return await localVideoIsOnDevice(asset) }

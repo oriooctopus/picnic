@@ -545,7 +545,7 @@ struct DeckView: View {
                 #if DEBUG
                 if RemoteAlbumFixtures.holdLoad { hold = RemoteAlbumFixtures.holdLoadSeconds }
                 #endif
-                videoController.loadRemoteItem(AVPlayerItem(url: videoURL), for: loadingID, trim: trim, holdFor: hold)
+                videoController.loadRemoteItem(AVPlayerItem(url: RemoteVideoCache.cachedFile(for: videoURL) ?? videoURL), for: loadingID, trim: trim, holdFor: hold)
             }
         } else if let asset = item.phAsset, asset.mediaType == .video {
             // Poster first, local data only so it shows at once, upgraded by a

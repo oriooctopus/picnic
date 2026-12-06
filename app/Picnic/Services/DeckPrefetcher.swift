@@ -16,8 +16,9 @@ import UIKit
 /// cancel-out-of-window / refill loop, but the unit of work is "download the
 /// server's card-size JPEG into RemoteDisplayCache's disk cache" (encoded
 /// bytes, no decode, so the 750-card window (`remoteRadius`) costs ~475 MB of disk, not
-/// hundreds of MB of RAM). Remote videos are deliberately not prefetched:
-/// one shared player streams the current video only.
+/// hundreds of MB of RAM). Remote videos are prefetched only in loaded-only mode,
+/// whole files into RemoteVideoCache (`recenterRemoteVideos`); otherwise one
+/// shared player streams the current video only.
 @MainActor
 final class DeckPrefetcher {
     /// How many UNSORTED cards ahead of the current one are downloaded from
@@ -76,8 +77,54 @@ final class DeckPrefetcher {
     private var remoteInFlight: [URL: Task<Void, Never>] = [:]
     private var remoteDone: Set<URL> = []
 
-    init(remoteFetch: @escaping RemoteFetch = { try await RemoteDisplayCache.prefetch($0) }) {
+    private let remoteVideoFetch: RemoteFetch
+    private var remoteVideoInFlight: [URL: Task<Void, Never>] = [:]
+
+    init(remoteFetch: @escaping RemoteFetch = { try await RemoteDisplayCache.prefetch($0) },
+         remoteVideoFetch: @escaping RemoteFetch = { try await RemoteVideoCache.prefetch($0) }) {
         self.remoteFetch = remoteFetch
+        self.remoteVideoFetch = remoteVideoFetch
+    }
+
+    /// Remote videos to download in loaded-only mode: the next unsorted ones
+    /// ahead that are not on the phone yet and have a server copy, nearest
+    /// first, forward only, capped at `videoAhead`.
+    nonisolated static func remoteVideosWanted(items: [DeckItem], currentIndex: Int, isAvailable: (String) -> Bool) -> [(id: String, url: URL)] {
+        let wanted: [(id: String, url: URL)] = window(count: items.count, current: currentIndex, radius: forwardRadius, behind: 0).compactMap { i in
+            guard let remote = items[i].remoteItem, remote.isVideo, let url = remote.videoURL,
+                  !isAvailable(items[i].id) else { return nil }
+            return (items[i].id, url)
+        }
+        return Array(wanted.prefix(videoAhead))
+    }
+
+    /// Cancel downloads that left the wanted list, keep at most
+    /// `videoMaxInFlight` running. A failed download is NOT marked done, so the
+    /// next recenter retries it; it does not refill itself, or a persistent
+    /// failure would spin.
+    private func recenterRemoteVideos(wanted: [(id: String, url: URL)]) {
+        let wantedURLs = Set(wanted.map(\.url))
+        for (url, task) in remoteVideoInFlight where !wantedURLs.contains(url) {
+            task.cancel()
+            remoteVideoInFlight[url] = nil
+        }
+        for (id, url) in wanted {
+            if remoteVideoInFlight.count >= Self.videoMaxInFlight { break }
+            if remoteVideoInFlight[url] != nil { continue }
+            remoteVideoInFlight[url] = Task { [weak self, remoteVideoFetch] in
+                do { try await remoteVideoFetch(url) } catch {
+                    if Task.isCancelled || error is CancellationError { return }
+                    NSLog("Remote video prefetch failed for \(id): \(error)")
+                    self?.remoteVideoInFlight[url] = nil
+                    return
+                }
+                if Task.isCancelled { return }
+                guard let self, self.remoteVideoInFlight[url] != nil else { return }
+                self.remoteVideoInFlight[url] = nil
+                self.onRemoteAvailable?(id)
+                self.refill()
+            }
+        }
     }
 
     /// Display URLs to prefetch around `currentIndex`, in `window` order
@@ -113,6 +160,7 @@ final class DeckPrefetcher {
         lastLoadedOnly = loadedOnly
         lastIsAvailable = isAvailable
         recenterRemote(items: items, currentIndex: currentIndex)
+        recenterRemoteVideos(wanted: loadedOnly ? Self.remoteVideosWanted(items: items, currentIndex: currentIndex, isAvailable: isAvailable) : [])
         #if DEBUG
         // --simulate-partially-downloaded would be undone by real downloads
         // marking simulated-missing items available.
@@ -248,6 +296,8 @@ final class DeckPrefetcher {
         videoInFlight.removeAll()
         for task in remoteInFlight.values { task.cancel() }
         remoteInFlight.removeAll()
+        for task in remoteVideoInFlight.values { task.cancel() }
+        remoteVideoInFlight.removeAll()
     }
 
     /// The screen-size request the card (and LocalAvailability's probe) asks for,

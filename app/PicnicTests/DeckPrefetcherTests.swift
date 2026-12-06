@@ -31,12 +31,13 @@ final class DeckPrefetcherTests: XCTestCase {
 
     // MARK: remote display-image window
 
-    private func remoteItems(_ count: Int, noDisplay: Set<Int> = [], videos: Set<Int> = []) -> [DeckItem] {
+    private func remoteItems(_ count: Int, noDisplay: Set<Int> = [], videos: Set<Int> = [], videoURLs: Bool = false) -> [DeckItem] {
         (0..<count).map { i in
             .remote(RemoteAlbumItem(
                 albumId: "a", mediaKey: "k\(i)", captureMs: Int64(i), width: 1, height: 1, decision: nil,
                 thumbnailURL: URL(string: "fixture://k\(i)")!,
                 kind: videos.contains(i) ? .video : .photo,
+                videoURL: videoURLs && videos.contains(i) ? URL(string: "fixturevideo://k\(i)")! : nil,
                 displayURL: noDisplay.contains(i) ? nil : URL(string: "fixturedisplay://k\(i)")!
             ))
         }
@@ -113,7 +114,19 @@ final class DeckPrefetcherTests: XCTestCase {
     func testVideoIndicesIgnoreVideosBehindAndRemoteItems() {
         XCTAssertEqual(DeckPrefetcher.videoIndices(videoIDs: ["v0", nil, "v2"], currentIndex: 1, isAvailable: { _ in false }), [2])
         XCTAssertEqual(DeckPrefetcher.videosWanted(items: remoteItems(5, videos: [2]), currentIndex: 0, isAvailable: { _ in false }).count, 0,
-                       "remote videos stream, never prefetched")
+                       "remote videos are not local videos")
+    }
+
+    func testRemoteVideosWantedAreNextUncachedForwardOnlyCappedAndNeedAServerCopy() {
+        let vids = Set(stride(from: 0, to: 200, by: 5))
+        let items = remoteItems(200, videos: vids, videoURLs: true)
+        // Item 25 already on the phone; 30 is a video the server has no mp4 for.
+        var noCopy = items
+        noCopy[30] = .remote(RemoteAlbumItem(albumId: "a", mediaKey: "k30", captureMs: 30, width: 1, height: 1, decision: nil,
+                                             thumbnailURL: URL(string: "fixture://k30")!, kind: .video))
+        let picked = DeckPrefetcher.remoteVideosWanted(items: noCopy, currentIndex: 20, isAvailable: { $0 == "gphotos:a:k25" })
+        XCTAssertEqual(picked.map(\.id), [35, 40, 45, 50, 55, 60, 65, 70, 75, 80].map { "gphotos:a:k\($0)" },
+                       "forward, skips available / no-server-copy / photos / items behind, max videoAhead")
     }
 
     func testAvailabilityFlushesFirstHitThenEveryFlushEvery() {
