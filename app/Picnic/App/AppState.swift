@@ -244,7 +244,6 @@ final class AppState: ObservableObject {
             refreshMonths()
         }
         isSeeding = false
-        #else
         #elseif DEMO
         do {
             try await DemoSeed.seedIfNeeded()
