@@ -27,6 +27,8 @@ struct MyLifeView: View {
     @State private var onDevice: Set<String> = []
     @State private var isScanning = false
     @State private var showsChecking = true
+    /// Mirror of `offlineScanner.progress`: unknown photos probed so far / total.
+    @State private var sweepProgress: (done: Int, total: Int)?
     /// Bytes behind the offline-mode storage line (nil until first computed).
     @StateObject private var storageMeter = OfflineStorageMeter()
 
@@ -84,24 +86,42 @@ struct MyLifeView: View {
     /// `152 photos · 412 MB`. The count shows as soon as one is known (the
     /// stored on-device ids seed it at launch); only the size waits on its
     /// read, with a spinner in its place. "Checking" alone only while there is
-    /// no count at all (empty store, first scan running).
+    /// no count at all (empty store, first scan running). While the gallery
+    /// sweep probes photos never checked before it reads
+    /// `152 ready · checking gallery 40%` with a thin bar under it; the quiet
+    /// re-verify of stored photos afterwards is not shown.
     private var offlineStorageLine: some View {
         let count = offlineReadyIDs.count
-        let checking = showsChecking && count == 0
+        let sweeping = sweepProgress.flatMap { $0.total > 0 ? $0 : nil }
+        let checking = showsChecking && count == 0 && sweeping == nil
         let countText = "\(count) photo\(count == 1 ? "" : "s")"
+        let fraction = sweeping.map { Double($0.done) / Double($0.total) } ?? 0
         let text: String
-        if checking {
+        if let sweeping {
+            text = "\(count) ready · checking gallery \(sweeping.done * 100 / sweeping.total)%"
+        } else if checking {
             text = "Checking"
         } else if let bytes = storageMeter.bytes {
             text = "\(countText) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
         } else {
             text = countText
         }
-        let sizePending = !checking && storageMeter.bytes == nil
-        return HStack(spacing: 8) {
-            if checking { ProgressView().tint(.white) }
-            Text(text)
-            if sizePending { ProgressView().tint(.white) }
+        let sizePending = !checking && sweeping == nil && storageMeter.bytes == nil
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if checking || sweeping != nil { ProgressView().tint(.white) }
+                Text(text)
+                if sizePending { ProgressView().tint(.white) }
+            }
+            if sweeping != nil {
+                Capsule().fill(.white.opacity(0.15))
+                    .frame(height: 3)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule().fill(.white.opacity(0.7)).frame(width: geo.size.width * fraction)
+                        }
+                    }
+            }
         }
         .font(.subheadline)
         .foregroundStyle(.white.opacity(0.7))
@@ -170,6 +190,7 @@ struct MyLifeView: View {
                             .font(.title2.bold())
                             .foregroundStyle(.white)
                             .padding(.horizontal)
+                            .transition(.opacity)
 
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                             ForEach(entry.months) { month in
@@ -177,6 +198,7 @@ struct MyLifeView: View {
                                               offlineCount: offlineCounts?[month.key])
                                     .environmentObject(appState)
                                     .onTapGesture { selectedMonth = month }
+                                    .transition(.opacity)
                             }
                         }
                         .padding(.horizontal)
@@ -184,6 +206,10 @@ struct MyLifeView: View {
 
                     Color.clear.frame(height: 1).id("bottom")
                 }
+                // Months the sweep adds fade in instead of popping (the cards
+                // carry `.transition(.opacity)`); keyed on the visible month
+                // ids so count-only updates stay unanimated.
+                .animation(.easeIn(duration: 0.3), value: visibleBuckets.map(\.id))
             }
             // Keep the top row clear of the status bar and the bottom row
             // clear of the floating tab-bar pill (defect A) without
@@ -206,6 +232,7 @@ struct MyLifeView: View {
             .onReceive(appState.offlineScanner.$availableIDs) { onDevice = $0 }
             .onReceive(appState.offlineScanner.$isScanning) { isScanning = $0 }
             .onReceive(appState.offlineScanner.$showsChecking) { showsChecking = $0 }
+            .onReceive(appState.offlineScanner.$progress) { sweepProgress = $0 }
             .onAppear { updateOfflineScan() }
             .onChange(of: offlineOnly) { _, _ in updateOfflineScan(); updateStorage() }
             .onChange(of: offlineReadyIDs.count) { _, _ in updateStorage() }

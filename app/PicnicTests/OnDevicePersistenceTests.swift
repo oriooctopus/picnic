@@ -1,6 +1,7 @@
 import XCTest
 import Photos
 import BackgroundTasks
+import Combine
 @testable import Picnic
 
 /// What survives a relaunch: the on-device store, the scanner seeded from it,
@@ -26,6 +27,9 @@ final class OnDevicePersistenceTests: XCTestCase {
         let month = MonthBucket(year: 2026, month: 1, assets: ids.map(asset))
         scanner.scan(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
         while scanner.isScanning { try? await Task.sleep(nanoseconds: 10_000_000) }
+        // isScanning drops once the unknowns are answered; the quiet re-verify
+        // of stored positives may still be running.
+        await scanner.waitForCompletion()
     }
 
     func testStoreRoundTripsAcrossFreshInstance() {
@@ -84,6 +88,66 @@ final class OnDevicePersistenceTests: XCTestCase {
         await scan(scanner, ids: ["fresh"])
         XCTAssertEqual(OnDeviceStore(url: url).ids, ["fresh"])
         XCTAssertEqual(scanner.availableIDs, ["fresh"])
+    }
+
+    func testRelaunchDoesNotReprobeStoredNegatives() async {
+        let url = tempURL()
+        let probed = LockedList()
+        let first = OfflineMonthScanner(store: OnDeviceStore(url: url), probe: { asset, _ in
+            probed.append(asset.localIdentifier)
+            return asset.localIdentifier == "yes"
+        })
+        await scan(first, ids: ["yes", "no1", "no2"])
+        XCTAssertEqual(Set(probed.values), ["yes", "no1", "no2"])
+
+        // Relaunch: fresh store + scanner on the same files, one new photo.
+        let second = LockedList()
+        let relaunched = OfflineMonthScanner(store: OnDeviceStore(url: url), probe: { asset, _ in
+            second.append(asset.localIdentifier)
+            return false
+        })
+        await scan(relaunched, ids: ["yes", "no1", "no2", "new"])
+        XCTAssertEqual(Set(second.values), ["yes", "new"], "only the stored positive's re-verify and the never-probed photo are probed")
+    }
+
+    func testMarkAvailableTurnsStoredNegativeIntoPositive() async {
+        let url = tempURL()
+        let store = OnDeviceStore(url: url)
+        let scanner = OfflineMonthScanner(store: store, probe: { _, _ in false })
+        await scan(scanner, ids: ["a"])
+        XCTAssertEqual(OnDeviceStore(url: url).negativeIDs, ["a"])
+
+        scanner.markAvailable(["a"])
+        XCTAssertEqual(scanner.availableIDs, ["a"])
+        let reloaded = OnDeviceStore(url: url)
+        XCTAssertEqual(reloaded.ids, ["a"])
+        XCTAssertEqual(reloaded.negativeIDs, [], "a downloaded photo must not stay stored as a negative")
+    }
+
+    func testProgressCoversUnknownsOnlyAndEndsBeforeStoredReverify() async {
+        let store = OnDeviceStore(url: tempURL())
+        store.add(["s1", "s2"])
+        let gate = Gate()
+        let scanner = OfflineMonthScanner(store: store, probe: { asset, _ in
+            // Stored positives block until released, so the re-verify can't finish first.
+            if asset.localIdentifier.hasPrefix("s") { await gate.wait() }
+            return true
+        })
+        var seen: [(done: Int, total: Int)?] = []
+        let sink = scanner.$progress.sink { seen.append($0) }
+        defer { sink.cancel() }
+        let unknowns = ["n1", "n2", "n3", "n4", "n5", "n6"]
+        let month = MonthBucket(year: 2026, month: 1, assets: (["s1", "s2"] + unknowns).map(asset))
+        scanner.scan(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
+        while scanner.isScanning { try? await Task.sleep(nanoseconds: 10_000_000) }
+
+        XCTAssertNil(scanner.progress, "progress ends when the unknowns are done")
+        XCTAssertFalse(scanner.showsChecking)
+        XCTAssertEqual(scanner.availableIDs.intersection(unknowns), Set(unknowns), "unknown positives are published before the re-verify ends")
+        XCTAssertEqual(seen.compactMap { $0?.total }.max(), unknowns.count, "total counts the unknowns only, not the stored positives")
+        XCTAssertTrue(seen.compactMap { $0 }.allSatisfy { $0.done <= $0.total })
+        await gate.open()
+        await scanner.waitForCompletion()
     }
 
     func testKeeperKnownComesFromStore() {
@@ -159,4 +223,11 @@ private final class LockedList: @unchecked Sendable {
     private var items: [String] = []
     func append(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
     var values: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+/// Holds probes until opened.
+private actor Gate {
+    private var isOpen = false
+    func open() { isOpen = true }
+    func wait() async { while !isOpen { try? await Task.sleep(nanoseconds: 5_000_000) } }
 }

@@ -162,6 +162,9 @@ final class AppState: ObservableObject {
         jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher())
         #endif
         offlineDownloader = OfflineDownloader()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--reset-offline-download") { OnDeviceStore.resetNegatives() }
+        #endif
         let store = OnDeviceStore()
         onDeviceStore = store
         offlineScanner = OfflineMonthScanner(store: store)
