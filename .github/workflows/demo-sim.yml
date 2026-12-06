@@ -104,7 +104,7 @@ jobs:
 
       - name: Install, grant photos, run walkthrough
         env:
-          DEMO_SHOT_DIR: ${{ github.workspace }}/shots
+          TEST_RUNNER_DEMO_SHOT_DIR: ${{ github.workspace }}/shots
         run: |
           set -eo pipefail
           mkdir -p shots
