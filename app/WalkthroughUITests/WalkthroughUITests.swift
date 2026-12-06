@@ -4077,6 +4077,23 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertTrue(reason.label.contains("CloudPhotoLibraryErrorDomain 1005"), "Got \(reason.label)")
     }
 
+    /// Mid-sweep storage line: `--simulate-slow-probe` keeps the gallery sweep
+    /// open for seconds, so the `N ready · checking gallery P%` line (spinner +
+    /// thin bar under it) can be captured, then it must settle to `N photos · size`.
+    func test61OfflineSweepShowsProgressThenSettles() throws {
+        relaunch(withExtraArguments: ["--reset-offline-download", "--reset-offline-only", "--reset-sort-state", "--simulate-slow-probe"])
+        openMyLifeGrid()
+        let toggle = app.buttons["myLife.offlineMode"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "My Life header should show the offline mode toggle")
+        toggle.tap()
+        let storage = app.descendants(matching: .any)["myLife.offlineStorage"].firstMatch
+        let sweeping = expectation(for: NSPredicate(format: "label CONTAINS 'ready · checking gallery'"), evaluatedWith: storage)
+        XCTAssertEqual(XCTWaiter().wait(for: [sweeping], timeout: 30), .completed, "Sweep line should show, got \(storage.label)")
+        capture("offline-sweep-progress", delay: 0.2)
+        let done = expectation(for: NSPredicate(format: "label MATCHES %@", "^\\d+ photos? · .*"), evaluatedWith: storage)
+        XCTAssertEqual(XCTWaiter().wait(for: [done], timeout: 120), .completed, "Line should settle to `N photos · size`, got \(storage.label)")
+    }
+
     func test59OfflineModeCountsPhotosAlreadyOnPhone() throws {
         relaunch(withExtraArguments: ["--reset-offline-download", "--reset-offline-only", "--reset-sort-state"])
         openMyLifeGrid()

@@ -165,6 +165,9 @@ final class AppState: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--reset-offline-download") { OnDeviceStore.resetNegatives() }
         #endif
+        #if DEBUG
+        if ThumbnailLoader.simulateSlowProbe { OnDeviceStore.resetAll() }
+        #endif
         let store = OnDeviceStore()
         onDeviceStore = store
         offlineScanner = OfflineMonthScanner(store: store)

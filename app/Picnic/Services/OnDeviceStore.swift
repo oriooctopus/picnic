@@ -39,6 +39,14 @@ final class OnDeviceStore {
         try? FileManager.default.removeItem(at: negativesURL(for: url))
     }
 
+    /// `--simulate-slow-probe` (UI tests): start with nothing known, so the
+    /// sweep has unknown photos to probe (every simulator photo is local and
+    /// would otherwise already be a stored positive from an earlier test).
+    nonisolated static func resetAll(url: URL = defaultURL) {
+        try? FileManager.default.removeItem(at: url)
+        resetNegatives(url: url)
+    }
+
     /// A missing file is a first launch. An unreadable one is data loss worth
     /// shouting about, then starts empty so the pass rebuilds it.
     init(url: URL = OnDeviceStore.defaultURL) {

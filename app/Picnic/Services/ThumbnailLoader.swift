@@ -58,6 +58,12 @@ enum ThumbnailLoader {
     /// otherwise "make" the simulated-missing items available mid-test).
     static let simulatePartiallyDownloaded = ProcessInfo.processInfo.arguments.contains("--simulate-partially-downloaded")
 
+    /// `--simulate-slow-probe`: OfflineMonthScanner's probe sleeps ~400ms per
+    /// photo, so the gallery sweep stays open for seconds and a UI test can see
+    /// the mid-sweep storage line (the simulator's probes otherwise finish in
+    /// milliseconds). Also starts from an empty on-device store (see AppState).
+    static let simulateSlowProbe = ProcessInfo.processInfo.arguments.contains("--simulate-slow-probe")
+
     static func simulatedUpdates() -> [DeckImageUpdate]? {
         if simulateUndownloaded {
             return [DeckImageUpdate(image: nil, isDegraded: false, isInCloud: true)]

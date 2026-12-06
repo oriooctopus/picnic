@@ -55,10 +55,17 @@ final class OfflineMonthScanner: ObservableObject {
     /// The probe. Injectable for tests.
     typealias Probe = @Sendable (PHAsset, Int) async -> Bool
     private let probe: Probe
+
+    nonisolated static let defaultProbe: Probe = { asset, index in
+        #if DEBUG
+        if ThumbnailLoader.simulateSlowProbe { try? await Task.sleep(nanoseconds: 400_000_000) }
+        #endif
+        return await LocalAvailability.probeOne(.local(asset), monthIndex: index)
+    }
     private let store: OnDeviceStore
 
     init(store: OnDeviceStore,
-         probe: @escaping Probe = { asset, index in await LocalAvailability.probeOne(.local(asset), monthIndex: index) }) {
+         probe: @escaping Probe = OfflineMonthScanner.defaultProbe) {
         self.store = store
         self.probe = probe
         availableIDs = store.ids
