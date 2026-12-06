@@ -3,7 +3,7 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// `--seed-remote-album`: a DEBUG-only, UI-test-only stand-in for the server so
+/// `--seed-album`: a DEBUG-only, UI-test-only stand-in for the server so
 /// the remote deck can be driven with no network. Same read-once launch-arg
 /// pattern as ThumbnailLoader.simulatedUpdates / the --seed-* stages in
 /// AppState. Compiled out of Release, so it can never fire on the owner's
@@ -13,14 +13,14 @@ import UIKit
 /// only on-device write a remote swipe makes is the normal SortStore cache
 /// (which the deck re-seeds from this fixture on every open).
 enum RemoteAlbumFixtures {
-    static let isSeeded = ProcessInfo.processInfo.arguments.contains("--seed-remote-album")
+    static let isSeeded = ProcessInfo.processInfo.arguments.contains("--seed-album")
     static let itemCount = 12
 
-    /// `--seed-remote-album-video-first`: item 0 is a playable video (a real
+    /// `--seed-album-video-first`: item 0 is a playable video (a real
     /// mp4 generated on first use, so the deck's AVPlayer path runs end to
     /// end) and item 1 is a video the "server" has not cached. Off by default
     /// so the photo-only walkthrough (testRemoteAlbumDeck) is unchanged.
-    static let videoFirst = ProcessInfo.processInfo.arguments.contains("--seed-remote-album-video-first")
+    static let videoFirst = ProcessInfo.processInfo.arguments.contains("--seed-album-video-first")
 
     /// `--hold-remote-video-load`: the buffer gate (VideoPlaybackController)
     /// stays closed for `holdLoadSeconds` after the item is ready, so the
@@ -97,7 +97,7 @@ enum RemoteAlbumFixtures {
     /// dir per process, so state lasts the test run (like `sharedClient`) but
     /// never leaks into the next one.
     static let storageDirectory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("remote-album-fixture-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("album-fixture-\(UUID().uuidString)", isDirectory: true)
 
     static func thumbnailURL(mediaKey: String) -> URL {
         URL(string: "\(thumbnailScheme)://\(mediaKey)")!

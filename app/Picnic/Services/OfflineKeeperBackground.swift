@@ -5,7 +5,7 @@ import Foundation
 /// while the app is closed. The keeper used to run only in the foreground, so
 /// nothing topped it up after photos were sorted away.
 enum OfflineKeeperBackground {
-    static let taskIdentifier = "com.oliverullman.picnic.offlineKeeper"
+    static let taskIdentifier = "com.picnicdemo.app.offlineKeeper"
     /// Gap before iOS may start the next run: after a run the library is
     /// either full or out of photos, so asking again at once only burns budget.
     static let minimumInterval: TimeInterval = 15 * 60

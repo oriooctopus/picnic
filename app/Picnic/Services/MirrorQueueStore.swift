@@ -356,7 +356,7 @@ final class MirrorQueueStore: ObservableObject {
             // but a bare `catch {}` here would hide a real outage from
             // anyone watching console output. serverStatus is left exactly
             // as it was -- it just goes stale until the next poll succeeds.
-            print("MirrorQueueStore: status fetch failed: \(error)")
+            print("status fetch failed: \(error)")
         }
     }
 

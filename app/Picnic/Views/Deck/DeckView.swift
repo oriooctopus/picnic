@@ -845,7 +845,7 @@ struct DeckView: View {
             )
             appState.trimReplace.scheduleDrain()
         } catch {
-            trimError = "Trimmed, but couldn't queue the Google Photos update: \(error.localizedDescription)"
+            trimError = "Trimmed, but couldn't queue the update: \(error.localizedDescription)"
         }
         return true
     }
@@ -1034,7 +1034,9 @@ struct DeckView: View {
                 Image(systemName: isFav ? "heart.fill" : "heart")
                     .foregroundStyle(isFav ? .red : .white)
             }
+            #if !DEMO
             outfitButton
+            #endif
             Button {
                 guard let asset = viewModel.currentItem?.phAsset else { return }
                 ShareSheetPresenter.present(asset: asset)
@@ -1065,6 +1067,7 @@ struct DeckView: View {
     /// The hanger is lilac on an already-logged photo (e.g. after undo), and
     /// tapping that removes it from Outfits, with Undo on the toast (the
     /// DELETE waits out OutfitLogStore.removeGrace). Photos only.
+    #if !DEMO
     private var outfitButton: some View {
         // Only reachable from localActionsRow, so the item is always local.
         let asset = viewModel.currentItem?.phAsset
@@ -1089,6 +1092,7 @@ struct DeckView: View {
         .accessibilityIdentifier("deck.logOutfit")
         .accessibilityValue(isLogged ? "logged" : "not logged")
     }
+    #endif
 
     private func showToast(_ new: DeckToast, seconds: Double) {
         toastDismissTask?.cancel()
@@ -1100,18 +1104,24 @@ struct DeckView: View {
         }
     }
 
+    #if !DEMO
     private func openReview(assetID: String) {
         Task {
             let opened = await UIApplication.shared.open(OutfitReview.url(forAssetID: assetID))
             if !opened { showToast(.openFailed, seconds: 3) }
         }
     }
+    #endif
 
     @ViewBuilder
     private var toastView: some View {
         if let toast {
             HStack(spacing: 12) {
                 switch toast {
+                #if DEMO
+                case .logged, .removed, .openFailed:
+                    EmptyView()
+                #else
                 case .logged(let assetID):
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
@@ -1135,6 +1145,7 @@ struct DeckView: View {
                     .accessibilityIdentifier("deck.outfitToast.undo")
                 case .openFailed:
                     Text("Couldn't open Overland").foregroundStyle(Color(red: 240 / 255, green: 234 / 255, blue: 251 / 255))
+                #endif
                 case .deleteBlocked:
                     Text(DeckCardImagePolicy.blockedDeleteMessage).foregroundStyle(Color(red: 240 / 255, green: 234 / 255, blue: 251 / 255))
                 case .skippedVideos(let count):

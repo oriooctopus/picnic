@@ -12,7 +12,7 @@ import CoreImage
 /// from the replacement by duration, and a cropped video keeps its duration,
 /// so it could never trash the stale original. Google keeps the uncropped copy.
 enum MediaCropper {
-    nonisolated static let formatIdentifier = "com.oliverullman.picnic.crop"
+    nonisolated static let formatIdentifier = "com.picnicdemo.app.crop"
 
     enum CropError: LocalizedError {
         case noEditingInput

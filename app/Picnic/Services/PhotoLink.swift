@@ -31,7 +31,7 @@ final class CopyPhotoLinkActivity: UIActivity {
     }
 
     override class var activityCategory: UIActivity.Category { .action }
-    override var activityType: UIActivity.ActivityType? { UIActivity.ActivityType("com.oliverullman.picnic.copyLink") }
+    override var activityType: UIActivity.ActivityType? { UIActivity.ActivityType("com.picnicdemo.app.copyLink") }
     override var activityTitle: String? { "Copy Picnic Link" }
     override var activityImage: UIImage? { UIImage(systemName: "link") }
     override func canPerform(withActivityItems activityItems: [Any]) -> Bool { true }

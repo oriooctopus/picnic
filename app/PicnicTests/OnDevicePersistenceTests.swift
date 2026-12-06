@@ -166,7 +166,7 @@ final class OnDevicePersistenceTests: XCTestCase {
     func testBackgroundRequestProperties() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let request = OfflineKeeperBackground.makeRequest(now: now)
-        XCTAssertEqual(request.identifier, "com.oliverullman.picnic.offlineKeeper")
+        XCTAssertEqual(request.identifier, "com.picnicdemo.app.offlineKeeper")
         XCTAssertTrue(request.requiresNetworkConnectivity)
         XCTAssertFalse(request.requiresExternalPower)
         XCTAssertEqual(request.earliestBeginDate, now.addingTimeInterval(OfflineKeeperBackground.minimumInterval))

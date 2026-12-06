@@ -95,7 +95,7 @@ final class AppState: ObservableObject {
         }
         // Loaded-only defaults ON, which would hide every not-yet-probed card in
         // the seeded UI tests; they start with it off unless they pass --loaded-only.
-        if args.contains("--seed-library") || args.contains("--seed-large-month") || args.contains("--seed-remote-album") {
+        if args.contains("--seed-library") || args.contains("--seed-large-month") || args.contains("--seed-album") {
             UserDefaults.standard.set(args.contains("--loaded-only"), forKey: DeckViewModel.loadedOnlyDefaultsKey)
         }
         // Same persistence story for the offline download settings and its

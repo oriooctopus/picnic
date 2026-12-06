@@ -68,15 +68,16 @@ final class DemoShotsUITests: XCTestCase {
         shot("05-compare", delay: 3)
 
         // Back out to the tab bar and show Utilities.
-        let x = app.buttons["compare.cancel"]
-        if x.exists { x.tap() } else { app.swipeDown() }
-        Thread.sleep(forTimeInterval: 1)
+        let dismiss = app.buttons["compare.dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5), "compare.dismiss")
+        dismiss.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "deck title after compare")
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)),
                    withVelocity: .default, thenHoldForDuration: 0.1)
-        if app.buttons["tab.utilities"].waitForExistence(timeout: 10) {
-            app.buttons["tab.utilities"].tap()
-            shot("06-utilities")
-        }
+        XCTAssertTrue(app.buttons["tab.utilities"].waitForExistence(timeout: 15), "tab.utilities")
+        app.buttons["tab.utilities"].tap()
+        XCTAssertTrue(app.staticTexts["utilities.title"].waitForExistence(timeout: 10) || app.staticTexts["Utilities"].waitForExistence(timeout: 10))
+        shot("06-utilities", delay: 2)
     }
 }

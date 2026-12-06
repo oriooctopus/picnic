@@ -1,5 +1,7 @@
 import SwiftUI
 
+#if !DEMO
+
 /// Mirror-sync health banner. Two distinct problems can each cause a "your
 /// deletions aren't actually backed up yet" state, and this banner covers
 /// both -- but never both at once, see MirrorBannerLogic.state():
@@ -157,3 +159,4 @@ struct MirrorSyncBannerContent: View {
         ms < 3_600_000 ? "\(ms / 60_000)m" : "\(ms / 3_600_000)h"
     }
 }
+#endif

@@ -1,6 +1,8 @@
 import Foundation
 import Combine
 
+#if !DEMO
+
 /// Provides the review screen's candidate response for a month. Production
 /// injects the network fetch; the DEBUG `--reconcile-seed` UI-test path
 /// injects a canned response (ReconcileSeed) so the screen renders with no
@@ -302,3 +304,4 @@ final class ReconcileViewModel: ObservableObject {
         return try await ReconcileClient.fetchResults(month: monthKey)
     }
 }
+#endif

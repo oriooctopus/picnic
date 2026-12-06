@@ -39,7 +39,7 @@ struct TrimBackfillCandidate {
 /// answers 2xx (it has then stored the file on its own disk).
 @MainActor
 final class TrimReplaceStore: ObservableObject {
-    nonisolated static let formatIdentifier = "com.oliverullman.picnic.trim"
+    nonisolated static let formatIdentifier = "com.picnicdemo.app.trim"
 
     @Published private(set) var pendingCount = 0
     @Published private(set) var failedCount = 0

@@ -21,7 +21,7 @@ struct UtilitiesView: View {
             switch self {
             case .smartCollection(let kind): return "smart-\(kind.rawValue)"
             case .remoteAlbum: return "remoteAlbum"
-            case .superappUploads: return "superappUploads"
+            case .superappUploads: return "uploadsDest"
             }
         }
     }

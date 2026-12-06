@@ -1,5 +1,7 @@
 import Foundation
 
+#if !DEMO
+
 /// Which mirror-sync banner (if any) MirrorSyncBanner should render, as a
 /// pure Foundation-only value -- no SwiftUI, no EnvironmentObject -- so the
 /// decision itself is unit-testable independent of the view and the network
@@ -76,3 +78,4 @@ enum MirrorBannerLogic {
         return .serverQueued(count: queued, waitMs: waitMs, isStuck: waitMs > serverBacklogThresholdMs)
     }
 }
+#endif

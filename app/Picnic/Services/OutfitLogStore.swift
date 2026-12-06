@@ -46,7 +46,7 @@ enum OutfitClientError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .badStatus(let code): return "outfits server returned HTTP \(code)"
+        case .badStatus(let code): return "server returned HTTP \(code)"
         case .assetMissing(let id): return "no PHAsset for \(id)"
         case .imageUnavailable(let id): return "PhotoKit returned no image for \(id)"
         }
@@ -349,6 +349,7 @@ final class OutfitLogStore: ObservableObject {
     }
 }
 
+#if !DEMO
 /// Opens the Outfits app's review screen for a logged photo.
 enum OutfitReview {
     static func url(forAssetID id: String) -> URL {
@@ -356,3 +357,4 @@ enum OutfitReview {
         return URL(string: "overland://outfits/media/\(id.addingPercentEncoding(withAllowedCharacters: allowed)!)")!
     }
 }
+#endif

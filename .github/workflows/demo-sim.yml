@@ -15,7 +15,7 @@ jobs:
   demo-sim:
     runs-on: macos-15
     env:
-      BUNDLE_ID: com.oliverullman.picnic
+      BUNDLE_ID: com.picnicdemo.app
     steps:
       - uses: actions/checkout@v4
 
@@ -73,6 +73,11 @@ jobs:
             -destination "id=$SIM_UDID" \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEMO' \
+            'OTHER_SWIFT_FLAGS=$(inherited) -file-prefix-map '"$GITHUB_WORKSPACE"'=.' \
+            'OTHER_CFLAGS=$(inherited) -ffile-prefix-map='"$GITHUB_WORKSPACE"'=.' \
+            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES STRIP_STYLE=all COPY_PHASE_STRIP=YES \
+            SEPARATE_STRIP=NO DEBUG_INFORMATION_FORMAT=none GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+            SWIFT_REFLECTION_METADATA_LEVEL=none \
             CODE_SIGNING_ALLOWED=NO
           APP="$PWD/build/Build/Products/Release-iphonesimulator/Picnic.app"
           test -d "$APP"
@@ -88,14 +93,17 @@ jobs:
 
       - name: Scan binary for host strings
         run: |
+          export LC_ALL=C
           {
-            for pat in 'ts.net' '100\.' 'tailnet' 'tailscale' '/Users/' 'http://'; do
-              echo "=== pattern: $pat (binary)"
-              strings -a "$APP_PATH/Picnic" | grep -nE -- "$pat" | head -50 || true
-              echo "=== pattern: $pat (Info.plist and resources)"
-              grep -rIlE -- "$pat" "$APP_PATH" || true
+            for pat in 'tailscale' 'tailnet' 'ts\.net' '/Users/' 'overland' 'outfits' 'superapp' 'oliver' 'mirror' 'Xcode_' 'google' 'ullman' 'runner' 'http://' '100\.'; do
+              n=$(grep -a -o -i -E -- "$pat" "$APP_PATH/Picnic" | wc -l | tr -d ' ')
+              echo "=== pattern: $pat (binary, $n matches)"
+              grep -a -o -i -E -- ".{0,50}$pat.{0,50}" "$APP_PATH/Picnic" | sort | uniq -c | sort -rn | head -40 || true
+              echo "=== pattern: $pat (other files in the bundle)"
+              grep -rIlai -E -- "$pat" "$APP_PATH" | grep -v '/Picnic$' || true
             done
-          } | tee strings-scan.txt
+          } > strings-scan.txt 2>&1 || true
+          cat strings-scan.txt | head -400
 
       - uses: actions/upload-artifact@v4
         with:

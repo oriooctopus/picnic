@@ -148,7 +148,7 @@ final class TrimReplaceStoreTests: XCTestCase {
 /// The backfill's "is this edit a trim" rule.
 final class TrimCandidateRuleTests: XCTestCase {
     func testPicnicTrimIsAlwaysACandidate() {
-        XCTAssertTrue(TrimBackfillScanner.isTrimCandidate(format: "com.oliverullman.picnic.trim", currentSec: 41, originalSec: nil, subtypes: []))
+        XCTAssertTrue(TrimBackfillScanner.isTrimCandidate(format: "com.picnicdemo.app.trim", currentSec: 41, originalSec: nil, subtypes: []))
     }
 
     func testPhotosAppTrimIsACandidateWhenClearlyShorterThanOriginal() {

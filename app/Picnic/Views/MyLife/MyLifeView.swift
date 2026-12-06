@@ -272,10 +272,12 @@ struct MyLifeView: View {
         // AppState.reconcileMonth, so the two can't collide. Both are
         // fullScreenCover(item:) on the same view; iOS 17 presents whichever
         // binding becomes non-nil, and dismissing sets it back to nil.
+        #if !DEMO
         .fullScreenCover(item: $appState.reconcileMonth) { month in
             ReconcileReviewView(month: month)
                 .environmentObject(appState)
         }
+        #endif
         // The cover lives on its own background view: two fullScreenCover
         // modifiers on the SAME view silently collapse into one in SwiftUI.
         .background(

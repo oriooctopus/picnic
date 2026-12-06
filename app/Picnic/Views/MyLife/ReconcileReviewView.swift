@@ -1,6 +1,8 @@
 import SwiftUI
 import Photos
 
+#if !DEMO
+
 /// The "Clean up" review screen: ONE grid with every photo of the month, from
 /// the phone and from Google Photos, each tagged with where it lives. Every
 /// photo starts selected (= Keep); tapping unselects it (= Delete). Nothing
@@ -452,27 +454,6 @@ struct ReconcileReviewView: View {
     }
 }
 
-/// A phone-only tile's image, loaded from PhotoKit (those photos have no
-/// Google thumbnail on the server).
-struct PhoneAssetImage: View {
-    let asset: PHAsset
-    let fill: Bool
-    @State private var image: UIImage?
-
-    var body: some View {
-        Group {
-            if let image {
-                if fill { Image(uiImage: image).resizable().scaledToFill() } else { Image(uiImage: image).resizable().scaledToFit() }
-            } else {
-                Color(white: 0.15)
-            }
-        }
-        .task {
-            image = await ThumbnailLoader.thumbnail(for: asset, targetSize: CGSize(width: 400, height: 400))
-        }
-    }
-}
-
 /// A Google tile's image, fetched from the mirror server. Replaces AsyncImage,
 /// which in a LazyVGrid left whole rows permanently blank on device: a load
 /// cancelled by scrolling (or a transient tailnet error) settles in `.failure`
@@ -526,3 +507,4 @@ private struct RemoteThumbImage: View {
         }
     }
 }
+#endif

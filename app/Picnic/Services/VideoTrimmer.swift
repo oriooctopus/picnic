@@ -40,7 +40,7 @@ enum VideoTrimmer {
             "duration": CMTimeGetSeconds(range.duration),
         ])
         output.adjustmentData = PHAdjustmentData(
-            formatIdentifier: "com.oliverullman.picnic.trim", formatVersion: "1", data: adjustment
+            formatIdentifier: "com.picnicdemo.app.trim", formatVersion: "1", data: adjustment
         )
 
         // Passthrough copies samples without re-encoding (fast, lossless).

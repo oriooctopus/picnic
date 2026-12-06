@@ -5,7 +5,7 @@ enum MirrorClientError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .badStatus(let code): return "mirror server returned HTTP \(code)"
+        case .badStatus(let code): return "server returned HTTP \(code)"
         }
     }
 }

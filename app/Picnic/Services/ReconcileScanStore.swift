@@ -131,7 +131,7 @@ final class ReconcileScanStore: ObservableObject {
                         self.finish(month, .ready(r.totalCandidates))
                         return
                     case "failed":
-                        self.finish(month, .failed(r.error ?? "The Google Photos scan failed."))
+                        self.finish(month, .failed(r.error ?? "The scan failed."))
                         return
                     default: break
                     }

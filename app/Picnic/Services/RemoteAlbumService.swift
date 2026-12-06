@@ -95,7 +95,7 @@ struct RemoteAlbumSnapshot: Codable {
 }
 
 /// The two server calls the deck needs. A protocol only so the DEBUG fixture
-/// (`--seed-remote-album`) can stand in for the network; production uses
+/// (`--seed-album`) can stand in for the network; production uses
 /// `HTTPRemoteAlbumClient`.
 protocol RemoteAlbumClient {
     func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot
@@ -252,7 +252,7 @@ func isUnreachable(_ error: Error) -> Bool { error is URLError }
 /// caller, which reverts it (the server is the source of truth).
 struct RemoteAlbumService {
     /// The one album this app triages today.
-    static let oliverAlbumId = "oliver-album"
+    static let oliverAlbumId = "main-album"
 
     let albumId: String
     let client: RemoteAlbumClient
@@ -266,7 +266,7 @@ struct RemoteAlbumService {
         self.client = client
         self.storageDirectory = storageDirectory ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("remote-album/\(albumId)", isDirectory: true)
+            .appendingPathComponent("album-cache/\(albumId)", isDirectory: true)
     }
 
     /// Service for a "remote:<albumId>" resume key's album id.
@@ -274,7 +274,7 @@ struct RemoteAlbumService {
         albumId == oliverAlbumId ? oliverAlbum : RemoteAlbumService(albumId: albumId)
     }
 
-    /// The service the Utilities row opens. Under `--seed-remote-album`
+    /// The service the Utilities row opens. Under `--seed-album`
     /// (DEBUG only) it is backed by the in-memory fixture instead of the
     /// network, so a UI test needs no server.
     static var oliverAlbum: RemoteAlbumService {

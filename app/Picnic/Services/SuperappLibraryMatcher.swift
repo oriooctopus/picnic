@@ -24,7 +24,7 @@ enum SuperappLibraryMatcher {
         }
     }
 
-    /// Whether the library asset is a screenshot. In `--superapp-seed` mode every
+    /// Whether the library asset is a screenshot. In `--uploads-seed` mode every
     /// seeded asset counts (PhotoKit cannot create screenshot-subtype assets).
     static func isScreenshot(assetID: String) -> Bool {
         #if DEBUG
@@ -48,11 +48,11 @@ enum SuperappLibraryMatcher {
 }
 
 #if DEBUG
-/// `--superapp-seed`: upload records built from the first seeded library
+/// `--uploads-seed`: upload records built from the first seeded library
 /// assets (so the real matcher runs), plus two with no library counterpart.
 /// Delete and resolve are no-ops in this mode.
 enum SuperappSeed {
-    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("--superapp-seed") }
+    static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("--uploads-seed") }
 
     static func uploads() -> [SuperappUpload] {
         let options = PHFetchOptions()

@@ -25,7 +25,7 @@ struct SuperappUploadsView: View {
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(Color(white: 0.18)))
                 }
-                .accessibilityIdentifier("superapp.close")
+                .accessibilityIdentifier("uploads.close")
             }
             .padding(.horizontal)
             .padding(.top, 8)
@@ -121,7 +121,7 @@ struct SuperappUploadsGrid: View {
             .disabled(viewModel.deleteCount == 0 || viewModel.state == .deleting)
             .padding(.horizontal)
             .padding(.bottom, 8)
-            .accessibilityIdentifier("superapp.deleteButton")
+            .accessibilityIdentifier("uploads.deleteButton")
         }
     }
 
@@ -145,7 +145,7 @@ struct SuperappUploadsGrid: View {
                 .contentShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("superapp.item.\(item.id)")
+        .accessibilityIdentifier("uploads.item.\(item.id)")
         .accessibilityLabel(kept ? "keep" : "delete")
         .onLongPressGesture { enlargedAssetID = item.assetID }
         .background(GeometryReader { geo in
@@ -159,16 +159,16 @@ struct SuperappUploadsGrid: View {
     private var selectionBar: some View {
         HStack(spacing: 8) {
             Button(selecting ? "Done" : "Select") { selecting.toggle() }
-                .accessibilityIdentifier("superapp.selectMode")
+                .accessibilityIdentifier("uploads.selectMode")
             Spacer()
             if viewModel.hiddenCount > 0 {
                 Button("Kept \(viewModel.hiddenCount)") { Task { await viewModel.unhide() } }
-                    .accessibilityIdentifier("superapp.unhide")
+                    .accessibilityIdentifier("uploads.unhide")
             }
             Button("Delete all") { viewModel.setAllKept(false) }
-                .accessibilityIdentifier("superapp.deleteAll")
+                .accessibilityIdentifier("uploads.deleteAll")
             Button("Keep all") { viewModel.setAllKept(true) }
-                .accessibilityIdentifier("superapp.keepAll")
+                .accessibilityIdentifier("uploads.keepAll")
         }
         .font(.subheadline.weight(.semibold))
         .tint(selecting ? .pink : .white)
@@ -239,7 +239,7 @@ struct SuperappUploadsGrid: View {
             Button("Close") { onClose() }.foregroundStyle(.white)
         }
         .padding()
-        .accessibilityIdentifier("superapp.error")
+        .accessibilityIdentifier("uploads.error")
     }
 }
 

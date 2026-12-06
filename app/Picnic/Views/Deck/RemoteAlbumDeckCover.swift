@@ -11,7 +11,7 @@ struct RemoteAlbumDeckCover: View {
     var body: some View {
         DeckView(viewModel: DeckViewModel(
             remoteAlbum: service,
-            title: "Oliver! album",
+            title: "Album",
             sortStore: appState.sortStore
         ))
         .environmentObject(appState)

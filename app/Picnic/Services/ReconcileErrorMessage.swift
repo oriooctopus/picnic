@@ -1,5 +1,7 @@
 import Foundation
 
+#if !DEMO
+
 /// One plain sentence for any error the Clean up Google flow can hit, so the
 /// screen never shows `Error Domain=NSURLErrorDomain Code=-1009 ...`.
 enum ReconcileErrorMessage {
@@ -28,3 +30,4 @@ enum ReconcileErrorMessage {
         return "Something went wrong with Clean up Google."
     }
 }
+#endif

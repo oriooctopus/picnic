@@ -6,7 +6,7 @@ enum SuperappUploadsClient {
     enum Action: String { case deleted, kept }
 
     static func fetch() async throws -> [SuperappUpload] {
-        var request = URLRequest(url: Config.reconcileURL(for: "/superapp-uploads"))
+        var request = URLRequest(url: Config.reconcileURL(for: "/uploads"))
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -17,7 +17,7 @@ enum SuperappUploadsClient {
 
     static func resolve(ids: [String], action: Action) async throws {
         guard !ids.isEmpty else { return }
-        var request = URLRequest(url: Config.reconcileURL(for: "/superapp-uploads/resolve"))
+        var request = URLRequest(url: Config.reconcileURL(for: "/uploads/resolve"))
         request.timeoutInterval = Config.requestTimeout
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

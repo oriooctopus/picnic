@@ -1,6 +1,8 @@
 import SwiftUI
 import Foundation
 
+#if !DEMO
+
 #if DEBUG
 
 /// Canned reconcile data for the `--reconcile-seed` UI-test launch argument.
@@ -81,4 +83,5 @@ enum ReconcileSeed {
     }
 }
 
+#endif
 #endif

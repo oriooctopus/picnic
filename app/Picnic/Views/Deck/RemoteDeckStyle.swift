@@ -19,7 +19,7 @@ enum RemoteDeckStyle {
     /// red, because a remote skip is not a delete.
     static let skipColor = Color(white: 0.7)
 
-    static let bannerText = "ALBUM · Oliver!"
+    static let bannerText = "ALBUM"
     static let bannerSymbol = "cloud.fill"
 
     static let keepLabel = "Keep & download"
@@ -40,7 +40,7 @@ enum RemoteDeckStyle {
 
     static let bannerIdentifier = "deck.remoteBanner"
     static let counterIdentifier = "deck.remoteCounter"
-    static let titleText = "Oliver! album"
+    static let titleText = "Album"
 }
 
 /// Persistent strip at the top of a remote deck: cloud icon, "ALBUM · Oliver!",

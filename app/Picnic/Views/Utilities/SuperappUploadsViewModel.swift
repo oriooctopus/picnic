@@ -99,7 +99,7 @@ final class SuperappUploadsViewModel: ObservableObject {
     }
 
     /// One mirrored PhotoKit delete for the batch (see `MirrorQueueStore.deleteMirrored`);
-    /// a no-op in `--superapp-seed` mode.
+    /// a no-op in `--uploads-seed` mode.
     private static func liveDelete(photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) -> ([String]) async throws -> Void {
         let mirrored = mirroredDelete(mirrorQueue: mirrorQueue) { ids in
             var assets: [PHAsset] = []

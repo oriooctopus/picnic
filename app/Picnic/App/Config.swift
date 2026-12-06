@@ -36,7 +36,7 @@ enum Config {
     static let outfitsPort = 8314
 
     static var outfitsImportURL: URL {
-        URL(string: "http://\(mirrorHost):\(outfitsPort)/api/outfits/import")!
+        URL(string: "http://\(mirrorHost):\(outfitsPort)/import")!
     }
 
     /// Full URL for a route under the mirror server's `/reconcile` namespace.
