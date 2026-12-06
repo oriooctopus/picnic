@@ -76,7 +76,6 @@ jobs:
             'OTHER_SWIFT_FLAGS=$(inherited) -file-prefix-map '"$GITHUB_WORKSPACE"'=.' \
             'OTHER_CFLAGS=$(inherited) -ffile-prefix-map='"$GITHUB_WORKSPACE"'=.' \
             DEBUG_INFORMATION_FORMAT=none GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
-            SWIFT_REFLECTION_METADATA_LEVEL=none \
             CODE_SIGNING_ALLOWED=NO
           APP="$PWD/build/Build/Products/Release-iphonesimulator/Picnic.app"
           test -d "$APP"
@@ -98,7 +97,7 @@ jobs:
             for pat in 'tailscale' 'tailnet' 'ts\.net' '/Users/' 'overland' 'outfits' 'superapp' 'oliver' 'mirror' 'Xcode_' 'google' 'ullman' 'runner' 'http://' '100\.'; do
               n=$(grep -a -o -i -E -- "$pat" "$APP_PATH/Picnic" | wc -l | tr -d ' ')
               echo "=== pattern: $pat (binary, $n matches)"
-              grep -a -o -i -E -- ".{0,50}$pat.{0,50}" "$APP_PATH/Picnic" | sort | uniq -c | sort -rn | head -40 || true
+              grep -a -o -i -E -- "[[:print:]]{0,50}$pat[[:print:]]{0,50}" "$APP_PATH/Picnic" | sort | uniq -c | sort -rn | head -40 || true
               echo "=== pattern: $pat (other files in the bundle)"
               grep -rIlai -E -- "$pat" "$APP_PATH" | grep -v '/Picnic$' || true
             done
@@ -127,6 +126,13 @@ jobs:
             -configuration Release \
             -only-testing:DemoShotsUITests \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../test-log.txt | tail -60
+
+      - name: Crash logs
+        if: always()
+        run: |
+          ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -5
+          f=$(ls -t ~/Library/Logs/DiagnosticReports/Picnic*.ips 2>/dev/null | head -1)
+          if [ -n "$f" ]; then head -c 3000 "$f"; fi
 
       - name: Plain launch screenshot (no test runner)
         if: always()
