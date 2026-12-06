@@ -132,6 +132,9 @@ final class TrimReplaceStore: ObservableObject {
     }
 
     func drain(ignoreBackoff: Bool = false) async {
+        #if DEMO
+        return
+        #endif
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }
@@ -175,6 +178,9 @@ final class TrimReplaceStore: ObservableObject {
     /// candidate ids are deterministic per (asset, adjustment), and a known id
     /// (queued OR confirmed) is skipped, so a second run enqueues nothing.
     func backfill(candidates: () async -> [TrimBackfillCandidate]) async {
+        #if DEMO
+        return
+        #endif
         let known = doneIDs().union(entries().map(\.id))
         for candidate in await candidates() {
             if known.contains(candidate.entry.id) {

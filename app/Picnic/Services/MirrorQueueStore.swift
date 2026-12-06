@@ -285,6 +285,9 @@ final class MirrorQueueStore: ObservableObject {
     /// `ignoreBackoff`: network restored / user Retry, where waiting out a
     /// backoff that an outage caused would only delay the mirror.
     func drainQueue(ignoreBackoff: Bool = false) async {
+        #if DEMO
+        return
+        #endif
         guard !isDraining else {
             rerunRequested = true
             if ignoreBackoff { rerunIgnoresBackoff = true }
@@ -342,6 +345,9 @@ final class MirrorQueueStore: ObservableObject {
     /// One-shot GET /queue refresh. Called on foreground and by the
     /// periodic poll below; also safe to call ad hoc.
     func refreshServerStatus() async {
+        #if DEMO
+        return
+        #endif
         do {
             serverStatus = try await fetchStatus()
         } catch {
@@ -359,6 +365,9 @@ final class MirrorQueueStore: ObservableObject {
     /// call when already polling -- restarts from a fresh interval rather
     /// than stacking a second loop.
     func startPolling() {
+        #if DEMO
+        return
+        #endif
         stopPolling()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {

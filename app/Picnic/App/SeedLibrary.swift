@@ -395,7 +395,7 @@ enum SeedLibrary {
 
     // MARK: Video synthesis (AVAssetWriter, no network)
 
-    private static func makeVideoFile(index: Int, color: UIColor, size: CGSize) async throws -> URL {
+    static func makeVideoFile(index: Int, color: UIColor, size: CGSize, source: CGImage? = nil) async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("picnic-seed-video-\(index).mov")
         try? FileManager.default.removeItem(at: url)
 
@@ -418,7 +418,7 @@ enum SeedLibrary {
         guard writer.startWriting() else { throw SeedError.videoGenerationFailed }
         writer.startSession(atSourceTime: .zero)
 
-        guard let cgImage = makeImage(text: "\(index)", color: color, size: size).cgImage else {
+        guard let cgImage = source ?? makeImage(text: "\(index)", color: color, size: size).cgImage else {
             throw SeedError.videoGenerationFailed
         }
 

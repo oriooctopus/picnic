@@ -27,8 +27,10 @@ struct RootTabView: View {
                 }
             }
 
+            #if !DEMO
             MirrorSyncBanner()
                 .padding(.bottom, 100)
+            #endif
 
             bottomBar
 

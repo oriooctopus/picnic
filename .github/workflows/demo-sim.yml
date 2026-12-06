@@ -1,0 +1,139 @@
+name: demo-sim
+
+# Simulator build of the app with a seeded sample library and no network
+# features. Seeds itself on first launch (see DemoSeed.swift, DEMO flag).
+on:
+  push:
+    branches: [demo]
+  workflow_dispatch:
+
+concurrency:
+  group: demo-sim
+  cancel-in-progress: true
+
+jobs:
+  demo-sim:
+    runs-on: macos-15
+    env:
+      BUNDLE_ID: com.oliverullman.picnic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # Sample photos are downloaded at build time (Unsplash-licensed images
+      # served by picsum.photos) and bundled; nothing large is committed.
+      - name: Download sample photos
+        run: |
+          set -euo pipefail
+          mkdir -p app/Picnic/DemoPhotos
+          IDS="10 11 12 13 14 15 16 17 18 19 21 23 24 25 27 28 29 30 32 33 34 35 37 38 39 40 41 42 43 44 45 46 47 49 50 51 52 53 54 55 56 57 58 59 61 62 63 66 67 68 69 70 71 72 74 75 76 77 78 79 80 81 82 83 84 85 87 88 89 90 92 93 94 95 98 99"
+          n=0
+          for id in $IDS; do
+            if [ $((n % 2)) -eq 0 ]; then dims="1200/1600"; else dims="1600/1200"; fi
+            out=$(printf "app/Picnic/DemoPhotos/demo_%02d.jpg" "$n")
+            curl -fsSL --retry 4 --retry-delay 2 -o "$out" "https://picsum.photos/id/$id/$dims"
+            test "$(stat -f%z "$out")" -gt 20000
+            n=$((n + 1))
+          done
+          echo "downloaded $n photos"
+          ls app/Picnic/DemoPhotos | wc -l
+
+      - name: Generate Xcode project
+        run: |
+          cd app
+          xcodegen generate
+
+      - name: Create simulator
+        run: |
+          set -euo pipefail
+          RUNTIME_ID=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]+' | tail -1)
+          UDID=$(xcrun simctl create demo-sim "com.apple.CoreSimulator.SimDeviceType.iPhone-15" "$RUNTIME_ID" || xcrun simctl create demo-sim "com.apple.CoreSimulator.SimDeviceType.iPhone-14" "$RUNTIME_ID")
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+      # Release build, universal simulator slices, DEMO flag on. The committed
+      # placeholder MirrorToken.swift is used as is.
+      - name: Build
+        run: |
+          cd app
+          xcodebuild build-for-testing \
+            -project Picnic.xcodeproj \
+            -scheme Picnic \
+            -sdk iphonesimulator \
+            -configuration Release \
+            -derivedDataPath build \
+            -destination "id=$SIM_UDID" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEMO' \
+            CODE_SIGNING_ALLOWED=NO
+          APP="$PWD/build/Build/Products/Release-iphonesimulator/Picnic.app"
+          test -d "$APP"
+          echo "APP_PATH=$APP" >> "$GITHUB_ENV"
+          lipo -archs "$APP/Picnic"
+          ls "$APP" | head -50
+
+      - name: Package app
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP_PATH" dist/Picnic-sim.zip
+          ls -lh dist
+
+      - name: Scan binary for host strings
+        run: |
+          {
+            for pat in 'ts.net' '100\.' 'tailnet' 'tailscale' '/Users/' 'http://'; do
+              echo "=== pattern: $pat (binary)"
+              strings -a "$APP_PATH/Picnic" | grep -nE -- "$pat" | head -50 || true
+              echo "=== pattern: $pat (Info.plist and resources)"
+              grep -rIlE -- "$pat" "$APP_PATH" || true
+            done
+          } | tee strings-scan.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: picnic-sim-app
+          path: dist/Picnic-sim.zip
+
+      - name: Install, grant photos, run walkthrough
+        env:
+          DEMO_SHOT_DIR: ${{ github.workspace }}/shots
+        run: |
+          set -eo pipefail
+          mkdir -p shots
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+          xcrun simctl privacy "$SIM_UDID" grant photos-add "$BUNDLE_ID"
+          xcrun simctl privacy "$SIM_UDID" grant photos "$BUNDLE_ID"
+          cd app
+          xcodebuild test-without-building \
+            -project Picnic.xcodeproj \
+            -scheme Picnic \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build \
+            -only-testing:DemoShotsUITests \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../test-log.txt | tail -60
+
+      - name: Plain launch screenshot (no test runner)
+        if: always()
+        run: |
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+          sleep 20
+          xcrun simctl io "$SIM_UDID" screenshot "$GITHUB_WORKSPACE/shots/00-plain-launch.png"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: picnic-demo-shots
+          path: |
+            shots
+            strings-scan.txt
+            test-log.txt
+          if-no-files-found: warn

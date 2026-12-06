@@ -135,6 +135,7 @@ struct MonthCardView: View {
                     Label("Mark as unsorted", systemImage: "circle")
                 }
                 .accessibilityIdentifier("month.markUnsorted")
+                #if !DEMO
                 // Routes through AppState (not a local @State) because the
                 // card lives deep inside the LazyVGrid, where a per-card
                 // cover would have to be presented from a distant ancestor;
@@ -151,6 +152,7 @@ struct MonthCardView: View {
                     Label(scans.isReady(month.key) ? "Review Google clean up" : "Clean up Google", systemImage: "trash.circle")
                 }
                 .accessibilityIdentifier("month.cleanUpGoogle")
+                #endif
             }
             .task {
                 coverImage = await ThumbnailLoader.thumbnail(for: month.coverAsset, targetSize: CGSize(width: 240, height: 300))

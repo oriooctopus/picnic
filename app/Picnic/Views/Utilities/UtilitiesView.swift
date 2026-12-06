@@ -36,11 +36,13 @@ struct UtilitiesView: View {
 
                 // Top of the screen, not after the grids: at the bottom it sat behind
                 // the floating tab-bar pill on a 6.7" phone and read as missing.
+                #if !DEMO
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                     remoteAlbumTile
                     uploadedTile
                 }
                 .padding(.horizontal)
+                #endif
 
                 Text("Recents").font(.title3.bold()).foregroundStyle(.white).padding(.horizontal)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
@@ -68,6 +70,9 @@ struct UtilitiesView: View {
         .background(Color.black.ignoresSafeArea())
         .task { await loadCounts() }
         .task(id: destination?.id) {
+            #if DEMO
+            return
+            #endif
             guard destination == nil, let matches = try? await SuperappLibraryMatcher.loadMatched().matches else { return }
             uploadedCount = matches.count
             if let first = matches.first, let asset = PHAsset.fetchAssets(withLocalIdentifiers: [first.assetID], options: nil).firstObject {

@@ -79,6 +79,7 @@ targets:
         - PicnicTests
         - PicnicUITests
         - WalkthroughUITests
+        - DemoShotsUITests
       gatherCoverageData: false
 
   PicnicTests:
@@ -118,4 +119,17 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.oliverullman.picnic.walkthroughtests
+        CODE_SIGN_STYLE: Automatic
+
+  DemoShotsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: DemoShotsUITests
+    dependencies:
+      - target: Picnic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.oliverullman.picnic.demoshots
         CODE_SIGN_STYLE: Automatic

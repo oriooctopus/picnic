@@ -266,6 +266,9 @@ final class OutfitLogStore: ObservableObject {
 
     /// `ignoreBackoff`: network restored / user Retry. See MirrorQueueStore.drainQueue.
     func drainQueue(ignoreBackoff: Bool = false) async {
+        #if DEMO
+        return
+        #endif
         guard !isDraining else {
             rerunRequested = true
             if ignoreBackoff { rerunIgnoresBackoff = true }

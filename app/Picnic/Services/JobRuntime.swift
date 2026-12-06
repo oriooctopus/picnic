@@ -64,6 +64,9 @@ final class JobRuntime {
 
     /// Begins listening for network changes: a restored network drains everything.
     func start() {
+        #if DEMO
+        return
+        #endif
         let coordinator = drainCoordinator
         pathSource.start { satisfied in
             Task { @MainActor in await coordinator.pathUpdated(satisfied: satisfied) }

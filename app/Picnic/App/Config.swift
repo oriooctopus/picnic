@@ -4,7 +4,12 @@ import Foundation
 /// in `MirrorToken.swift`, which CI overwrites with the real values at build
 /// time (see .github/workflows/ota.yml) — never commit either here.
 enum Config {
+    #if DEMO
+    /// Demo build: no server exists; loopback so no request can leave the device.
+    static let mirrorHost = "127.0.0.1"
+    #else
     static let mirrorHost = MirrorToken.host
+    #endif
 
     /// Per-request timeout for every call to the mirror/outfits/reconcile
     /// servers. A GUESS, not a measurement: URLSession's 60s default made one

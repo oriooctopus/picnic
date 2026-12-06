@@ -117,6 +117,9 @@ final class ReconcileConfirmStore: ObservableObject {
     /// stops at the first transport failure (offline: the rest would fail the
     /// same way).
     func drain(ignoreBackoff: Bool = false) async {
+        #if DEMO
+        return
+        #endif
         for job in jobs(status: "pending") where !inFlight.contains(job.id) {
             if !ignoreBackoff, let next = job.nextAttemptAt, next > now() { continue }
             do {

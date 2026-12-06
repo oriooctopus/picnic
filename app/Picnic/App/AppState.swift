@@ -139,6 +139,11 @@ final class AppState: ObservableObject {
             }
             try? modelContext.save()
         }
+        #elseif DEMO
+        isSeeding = true
+        skipAutoOpenDeck = false
+        // Loaded-only defaults ON, which would hide cards not yet probed.
+        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
         #else
         isSeeding = false
         skipAutoOpenDeck = false
@@ -238,6 +243,15 @@ final class AppState: ObservableObject {
             }
             refreshMonths()
         }
+        isSeeding = false
+        #else
+        #elseif DEMO
+        do {
+            try await DemoSeed.seedIfNeeded()
+        } catch {
+            print("DemoSeed: seeding failed: \(error)")
+        }
+        refreshMonths()
         isSeeding = false
         #else
         refreshMonths()

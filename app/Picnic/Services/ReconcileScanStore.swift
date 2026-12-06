@@ -63,6 +63,9 @@ final class ReconcileScanStore: ObservableObject {
 
     /// Persists the manifest, shows "uploading" and starts the first upload attempt without blocking the caller.
     func start(month: String, assets: [ReconcileManifestAsset]) {
+        #if DEMO
+        return
+        #endif
         let record = Record(
             month: month,
             assets: assets.map { .init(filename: $0.filename, creationDate: $0.creationDate, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight) },
@@ -85,6 +88,9 @@ final class ReconcileScanStore: ObservableObject {
     /// Uploads every unsent manifest and (re)starts pollers for uploaded ones.
     /// Single-flight: a call during a pass schedules one rerun.
     func drain() async {
+        #if DEMO
+        return
+        #endif
         if draining { drainAgain = true; return }
         draining = true
         defer { draining = false }
