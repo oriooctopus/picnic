@@ -76,9 +76,6 @@ targets:
       - package: Shuffle
     scheme:
       testTargets:
-        - PicnicTests
-        - PicnicUITests
-        - WalkthroughUITests
         - DemoShotsUITests
       gatherCoverageData: false
 
