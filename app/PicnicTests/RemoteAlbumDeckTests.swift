@@ -344,6 +344,31 @@ final class RemoteAlbumDeckTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: SortStore.lastSwipedMonthKeyDefaultsKey)
     }
 
+    /// The batched seed a remote deck uses on open (replacing ~1600 per-item
+    /// saves that froze the deck): it must persist like setState, let a
+    /// later pair (a queued swipe) win over an earlier one (the server's
+    /// state), and update records that already exist rather than duplicate.
+    func testSeedStatesPersistsBatchAndLaterPairWins() throws {
+        let container = try TestSupport.inMemoryContainer()
+        let store = SortStore(context: container.mainContext)
+        let key = "remote:oliver-album"
+        store.setState(.kept, forID: "gphotos:oliver-album:a", monthKey: key)
+
+        store.seedStates([
+            ("gphotos:oliver-album:a", .skipped),
+            ("gphotos:oliver-album:b", .unsorted),
+            ("gphotos:oliver-album:b", .kept),
+            ("gphotos:oliver-album:c", .skipped),
+        ], monthKey: key)
+
+        let reloaded = SortStore(context: container.mainContext)
+        XCTAssertEqual(reloaded.state(forID: "gphotos:oliver-album:a"), .skipped, "existing record must be updated")
+        XCTAssertEqual(reloaded.state(forID: "gphotos:oliver-album:b"), .kept, "later pair must win")
+        XCTAssertEqual(reloaded.state(forID: "gphotos:oliver-album:c"), .skipped, "new record must be inserted")
+        let records = try container.mainContext.fetch(FetchDescriptor<AssetSortRecord>())
+        XCTAssertEqual(records.count, 3, "no duplicate records")
+    }
+
     func testAutoOpenTargetRoutesRemoteKeyAndKeepsLocalBehavior() {
         let jan = MonthBucket(year: 2026, month: 1, assets: [])
         let mar = MonthBucket(year: 2026, month: 3, assets: [])

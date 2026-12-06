@@ -352,27 +352,29 @@ final class DeckViewModel: ObservableObject {
             var counts = snapshot.counts
             if isCached {
                 var keep = 0, skip = 0
+                var seeds: [(id: String, state: SortState)] = []
                 for item in snapshot.items {
                     let local = sortStore.state(forID: item.id)
                     let state = local == .unsorted ? Self.sortState(item.decision) : local
-                    sortStore.setState(state, forID: item.id, monthKey: monthKey, recordsActivity: false)
+                    seeds.append((item.id, state))
                     if state == .kept { keep += 1 } else if state == .skipped { skip += 1 }
                 }
+                // One batched write, not setState per item: see seedStates.
+                sortStore.seedStates(seeds, monthKey: monthKey)
                 counts = RemoteAlbumCounts(total: snapshot.items.count, keep: keep, skip: skip,
                                            undecided: snapshot.items.count - keep - skip,
                                            downloaded: snapshot.counts.downloaded)
             } else {
-                for item in snapshot.items {
-                    sortStore.setState(Self.sortState(item.decision), forID: item.id, monthKey: monthKey,
-                                       recordsActivity: false)
-                }
+                // Server states, then still-queued swipes on top (later pairs
+                // win in seedStates). One batched write: see seedStates.
+                var seeds = snapshot.items.map { (id: $0.id, state: Self.sortState($0.decision)) }
                 let byKey = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.mediaKey, $0) })
                 for entry in try remote.pending() {
                     guard let item = byKey[entry.mediaKey] else { continue }
-                    sortStore.setState(Self.sortState(entry.decision), forID: item.id, monthKey: monthKey,
-                                       recordsActivity: false)
+                    seeds.append((item.id, Self.sortState(entry.decision)))
                     counts = counts.applying(entry.decision, replacing: item.decision)
                 }
+                sortStore.seedStates(seeds, monthKey: monthKey)
             }
             remoteCounts = counts
             remoteTrimOverrides = [:]

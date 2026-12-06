@@ -141,6 +141,38 @@ final class SortStore: ObservableObject {
         if state != .unsorted && recordsActivity { recordActivity() }
     }
 
+    /// Bulk re-seed of cached states, used when a remote deck opens and
+    /// copies the server's decisions in (never the user sorting, so no
+    /// streak bump). Per-item `setState` here was a SwiftData fetch plus a
+    /// `context.save()` per item on the main actor: ~1600 of each for the
+    /// Oliver! album, which froze the deck (X and drag-to-dismiss dead) for
+    /// seconds while its spinner showed. This skips ids whose cached state
+    /// already matches (the usual reopen: nearly every item), fetches the
+    /// month's records once, and saves once. Later pairs win for a repeated id.
+    func seedStates(_ states: [(id: String, state: SortState)], monthKey: String) {
+        var changed: [String: SortState] = [:]
+        for (id, state) in states { changed[id] = state }
+        changed = changed.filter { stateCache[$0.key] != $0.value }
+        guard !changed.isEmpty else { return }
+        let descriptor = FetchDescriptor<AssetSortRecord>(predicate: #Predicate { $0.monthKey == monthKey })
+        var existing: [String: AssetSortRecord] = [:]
+        for record in (try? context.fetch(descriptor)) ?? [] { existing[record.assetLocalID] = record }
+        let now = Date()
+        for (id, state) in changed {
+            // A record filed under another monthKey (shouldn't happen for
+            // remote ids, which embed the album) falls back to the single
+            // fetch rather than inserting a duplicate @unique id.
+            if let record = existing[id] ?? record(forID: id) {
+                record.state = state
+                record.updatedAt = now
+            } else {
+                context.insert(AssetSortRecord(assetLocalID: id, monthKey: monthKey, state: state))
+            }
+            stateCache[id] = state
+        }
+        try? context.save()
+    }
+
     static let remoteMonthKeyPrefix = "remote:"
 
     /// Reads `stateCache`, the same in-memory map `state(for:)` uses — not a
