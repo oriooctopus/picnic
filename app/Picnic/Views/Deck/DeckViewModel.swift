@@ -46,6 +46,17 @@ final class DeckViewModel: ObservableObject {
             refresh(follow: currentAsset?.localIdentifier)
         }
     }
+    static let hideScreenshotsDefaultsKey = "deck.hideScreenshots"
+    @Published var hideScreenshots = UserDefaults.standard.bool(forKey: DeckViewModel.hideScreenshotsDefaultsKey) {
+        didSet {
+            UserDefaults.standard.set(hideScreenshots, forKey: DeckViewModel.hideScreenshotsDefaultsKey)
+            refresh(follow: currentAsset?.localIdentifier)
+        }
+    }
+    /// Pure so it can be unit-tested without a PHAsset.
+    nonisolated static func isShown(subtypes: PHAssetMediaSubtype, hideScreenshots: Bool) -> Bool {
+        !(hideScreenshots && subtypes.contains(.photoScreenshot))
+    }
     @Published var currentIndex = 0
     /// Swipe-left cues — a CUE ONLY. Nothing is deleted until commitDeletions()
     /// runs, which is only reachable from the explicit X-button tap.
@@ -132,9 +143,11 @@ final class DeckViewModel: ObservableObject {
         // filmstrip when the toggle is on. With the toggle off, marked
         // photos stay visible (with their badge) so they're still
         // reviewable/undoable up until an explicit commit.
-        visibleAssets = hideSorted
-            ? orderedAssets.filter { (marks[$0.localIdentifier] ?? .unsorted) == .unsorted }
-            : orderedAssets
+        let hideScreenshots = hideScreenshots
+        visibleAssets = orderedAssets.filter {
+            (!hideSorted || (marks[$0.localIdentifier] ?? .unsorted) == .unsorted)
+                && Self.isShown(subtypes: $0.mediaSubtypes, hideScreenshots: hideScreenshots)
+        }
 
         // Grouped over orderedAssets, NOT visibleAssets: a burst is defined by
         // when the photos were taken, not by how far through sorting you are.

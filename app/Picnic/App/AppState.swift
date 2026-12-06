@@ -67,6 +67,7 @@ final class AppState: ObservableObject {
         // constructed, hence here in init() rather than in bootstrap().
         if args.contains("--reset-hide-sorted") {
             UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: DeckViewModel.hideScreenshotsDefaultsKey)
         }
         // Debug-only, UI-test-only: unlike hideSorted's single UserDefaults
         // key, actual sort progress (kept/markedForDelete marks, per-month

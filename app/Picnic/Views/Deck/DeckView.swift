@@ -492,7 +492,7 @@ struct DeckView: View {
             }
             .accessibilityIdentifier("deck.filter")
             .popover(isPresented: $showHidePopover) {
-                HideSortedPopover(hideSorted: $viewModel.hideSorted)
+                HideSortedPopover(hideSorted: $viewModel.hideSorted, hideScreenshots: $viewModel.hideScreenshots)
                     .presentationCompactAdaptation(.popover)
             }
         }
