@@ -43,8 +43,21 @@ final class OfflineOnlyTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
         UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey)
     }
-    override func setUp() { resetDefaults() }
-    override func tearDown() { resetDefaults() }
+    private let savedInterval = DeckViewModel.availabilityCoalesceInterval
+    override func setUp() {
+        resetDefaults()
+        DeckViewModel.availabilityCoalesceInterval = .milliseconds(5)
+    }
+    override func tearDown() {
+        resetDefaults()
+        DeckViewModel.availabilityCoalesceInterval = savedInterval
+    }
+
+    /// markAvailable, then wait out the coalesced refresh so `visibleItems` reflects it.
+    private func mark(_ vm: DeckViewModel, _ id: String) async {
+        vm.availability.markAvailable(id)
+        try? await Task.sleep(for: .milliseconds(60))
+    }
 
     private var containers: [ModelContainer] = []
 
@@ -69,8 +82,8 @@ final class OfflineOnlyTests: XCTestCase {
         vm.offlineOnly = true
         XCTAssertEqual(vm.visibleItems.count, 0, "unprobed items are hidden, never assumed downloaded")
 
-        vm.availability.markAvailable(id(2))
-        vm.availability.markAvailable(id(4))
+        await mark(vm, id(2))
+        await mark(vm, id(4))
         XCTAssertEqual(vm.visibleItems.map(\.id), [id(2), id(4)])
 
         vm.offlineOnly = false
@@ -81,7 +94,7 @@ final class OfflineOnlyTests: XCTestCase {
         let vm = try await makeDeck(count: 4, loadedOnly: nil)
         XCTAssertTrue(vm.loadedOnly, "unset key means on")
         XCTAssertEqual(vm.visibleItems.count, 0, "remote items not on the phone are hidden")
-        vm.availability.markAvailable(id(1))
+        await mark(vm, id(1))
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(vm.visibleItems.map(\.id), [id(1)])
         vm.loadedOnly = false
@@ -93,8 +106,8 @@ final class OfflineOnlyTests: XCTestCase {
 
     func testOfflineOnlyComposesWithHideSorted() async throws {
         let vm = try await makeDeck(count: 4, decided: [1])
-        vm.availability.markAvailable(id(0))
-        vm.availability.markAvailable(id(1))
+        await mark(vm, id(0))
+        await mark(vm, id(1))
         vm.hideSorted = true
         vm.offlineOnly = true
         XCTAssertEqual(vm.visibleItems.map(\.id), [id(0)], "k1 is downloaded but sorted; k2/k3 are unsorted but not downloaded")
@@ -102,14 +115,14 @@ final class OfflineOnlyTests: XCTestCase {
 
     func testDeckStaysOnCurrentCardWhenAvailabilityGrows() async throws {
         let vm = try await makeDeck(count: 6)
-        vm.availability.markAvailable(id(3))
+        await mark(vm, id(3))
         vm.offlineOnly = true
         vm.currentIndex = 0
         XCTAssertEqual(vm.currentItem?.id, id(3))
 
         // Items appear both before and after the current card.
-        vm.availability.markAvailable(id(1))
-        vm.availability.markAvailable(id(5))
+        await mark(vm, id(1))
+        await mark(vm, id(5))
         XCTAssertEqual(vm.visibleItems.map(\.id), [id(1), id(3), id(5)])
         XCTAssertEqual(vm.currentItem?.id, id(3), "the deck must not jump off the card the user is looking at")
     }
@@ -118,8 +131,8 @@ final class OfflineOnlyTests: XCTestCase {
         let vm = try await makeDeck(count: 6)
         vm.currentIndex = 2
         XCTAssertEqual(vm.currentItem?.id, id(2))
-        vm.availability.markAvailable(id(1))
-        vm.availability.markAvailable(id(4))
+        await mark(vm, id(1))
+        await mark(vm, id(4))
 
         vm.offlineOnly = true
         XCTAssertEqual(vm.currentItem?.id, id(4), "current card is not downloaded: land on the next one in month order, not the previous")
@@ -135,16 +148,16 @@ final class OfflineOnlyTests: XCTestCase {
         XCTAssertNil(vm.currentItem, "nothing confirmed yet")
 
         // First confirmation is a card AFTER where the user was (k3), then one before.
-        vm.availability.markAvailable(id(4))
+        await mark(vm, id(4))
         XCTAssertEqual(vm.currentItem?.id, id(4),
                        "an empty deck re-anchors at the last card the user was on, not at index 0")
-        vm.availability.markAvailable(id(0))
+        await mark(vm, id(0))
         XCTAssertEqual(vm.currentItem?.id, id(4), "later arrivals before it must not move the deck")
     }
 
     func testOfflineReadyAheadCountsUnsortedDownloadedAfterCurrent() async throws {
         let vm = try await makeDeck(count: 8, decided: [5])
-        for i in [0, 1, 3, 5, 6, 7] { vm.availability.markAvailable(id(i)) }
+        for i in [0, 1, 3, 5, 6, 7] { await mark(vm, id(i)) }
         vm.currentIndex = 1
         // After k1: k3, k6, k7 are downloaded and unsorted; k5 is downloaded but sorted; k2/k4 not downloaded.
         XCTAssertEqual(vm.offlineReadyAhead, 3)
@@ -153,7 +166,7 @@ final class OfflineOnlyTests: XCTestCase {
     func testPrefetchSourceIsUnsortedItemsRegardlessOfOfflineFilter() async throws {
         let vm = try await makeDeck(count: 6, decided: [1, 2])
         vm.offlineOnly = true   // hides everything: the prefetch source must NOT shrink with it
-        vm.availability.markAvailable(id(4))
+        await mark(vm, id(4))
         let source = vm.prefetchSource
         XCTAssertEqual(source.items.map(\.id), [id(0), id(3), id(4), id(5)], "sorted items out, undownloaded items IN")
         XCTAssertEqual(vm.currentItem?.id, id(4))
