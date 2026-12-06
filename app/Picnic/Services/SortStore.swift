@@ -36,7 +36,9 @@ final class SortStore: ObservableObject {
 
     init(context: ModelContext) {
         self.context = context
-        streakCount = (try? fetchOrCreateStreak())?.count ?? 0
+        let streak = try? fetchOrCreateStreak()
+        streakCount = streak?.count ?? 0
+        streakCountedDay = streak.map { Calendar.current.startOfDay(for: $0.lastActiveDay) }
         stateCache = Dictionary(
             uniqueKeysWithValues: ((try? context.fetch(FetchDescriptor<AssetSortRecord>())) ?? [])
                 .map { ($0.assetLocalID, $0.state) }
@@ -64,9 +66,22 @@ final class SortStore: ObservableObject {
         return record
     }
 
+    /// The day the streak record was last bumped, mirrored in memory so the
+    /// common case (another swipe on a day already counted) costs nothing.
+    private var streakCountedDay: Date?
+
+    /// Called on every sort write, i.e. every swipe. LOAD-BEARING early
+    /// return: this used to fetch the StreakRecord, save the context and
+    /// re-assign `streakCount` on every swipe. Assigning a @Published var
+    /// fires `objectWillChange` even when the value is unchanged, and every
+    /// MonthCardView in the grid behind the deck observes SortStore, so each
+    /// swipe re-rendered the grid (each card scanning all of its month's
+    /// assets) on the main thread mid-animation, the prime suspect for the
+    /// ~1s freeze after each swipe reported on the phone (Dec 2026).
     func recordActivity() {
-        guard let record = try? fetchOrCreateStreak() else { return }
         let today = Calendar.current.startOfDay(for: Date())
+        if streakCountedDay == today { return }
+        guard let record = try? fetchOrCreateStreak() else { return }
         let lastDay = Calendar.current.startOfDay(for: record.lastActiveDay)
         if lastDay == today {
             // already counted today, no-op
@@ -79,7 +94,9 @@ final class SortStore: ObservableObject {
             record.lastActiveDay = today
         }
         try? context.save()
-        streakCount = record.count
+        streakCountedDay = today
+        // Only on a real change, for the same reason as the early return above.
+        if streakCount != record.count { streakCount = record.count }
     }
 
     // MARK: Per-asset sort state
