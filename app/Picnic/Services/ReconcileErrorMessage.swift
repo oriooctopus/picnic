@@ -30,4 +30,8 @@ enum ReconcileErrorMessage {
         return "Something went wrong with Clean up Google."
     }
 }
+#else
+enum ReconcileErrorMessage {
+    static func plain(_ error: Error) -> String { "Something went wrong." }
+}
 #endif
