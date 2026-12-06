@@ -75,12 +75,12 @@ jobs:
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEMO' \
             'OTHER_SWIFT_FLAGS=$(inherited) -file-prefix-map '"$GITHUB_WORKSPACE"'=.' \
             'OTHER_CFLAGS=$(inherited) -ffile-prefix-map='"$GITHUB_WORKSPACE"'=.' \
-            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES STRIP_STYLE=all COPY_PHASE_STRIP=YES \
-            SEPARATE_STRIP=NO DEBUG_INFORMATION_FORMAT=none GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+            DEBUG_INFORMATION_FORMAT=none GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
             SWIFT_REFLECTION_METADATA_LEVEL=none \
             CODE_SIGNING_ALLOWED=NO
           APP="$PWD/build/Build/Products/Release-iphonesimulator/Picnic.app"
           test -d "$APP"
+          strip "$APP/Picnic"
           echo "APP_PATH=$APP" >> "$GITHUB_ENV"
           lipo -archs "$APP/Picnic"
           ls "$APP" | head -50
