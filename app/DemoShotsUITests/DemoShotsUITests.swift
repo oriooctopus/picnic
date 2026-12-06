@@ -68,9 +68,10 @@ final class DemoShotsUITests: XCTestCase {
         shot("05-compare", delay: 3)
 
         // Back out to the tab bar and show Utilities.
-        let dismiss = app.buttons["compare.dismiss"]
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5), "compare.dismiss")
-        dismiss.tap()
+        // The X is disabled until a photo is sorted; swipe down from the header instead.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)),
+                   withVelocity: .default, thenHoldForDuration: 0.1)
         XCTAssertTrue(title.waitForExistence(timeout: 10), "deck title after compare")
         let close = app.buttons["deck.commit"]
         XCTAssertTrue(close.waitForExistence(timeout: 10), "deck.commit")
