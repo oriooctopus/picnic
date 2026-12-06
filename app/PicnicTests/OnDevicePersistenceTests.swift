@@ -139,7 +139,11 @@ final class OnDevicePersistenceTests: XCTestCase {
         let unknowns = ["n1", "n2", "n3", "n4", "n5", "n6"]
         let month = MonthBucket(year: 2026, month: 1, assets: (["s1", "s2"] + unknowns).map(asset))
         scanner.scan(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
-        while scanner.isScanning { try? await Task.sleep(nanoseconds: 10_000_000) }
+        // Bounded, so a regression (isScanning held until the re-verify ends,
+        // which the gate never lets happen) fails instead of hanging.
+        await waitUntil { !scanner.isScanning }
+        XCTAssertFalse(scanner.isScanning, "isScanning must drop once the unknowns are done, before the stored re-verify")
+        await Task.yield()
 
         XCTAssertNil(scanner.progress, "progress ends when the unknowns are done")
         XCTAssertFalse(scanner.showsChecking)
