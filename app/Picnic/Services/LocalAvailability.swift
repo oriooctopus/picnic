@@ -50,6 +50,16 @@ final class LocalAvailability {
 
     func isAvailable(_ id: String) -> Bool { availableIDs.contains(id) }
 
+    /// Starts from answers already known elsewhere: the on-device ids the My
+    /// Life grid counts (`OfflineMonthScanner` / `OnDeviceStore` plus finished
+    /// Download-screen items). Not marked probed, so the deck's own pass still
+    /// checks them. Without this every deck opened empty and re-probed from
+    /// scratch, so a month the grid listed as offline opened on "No downloaded
+    /// photos" (phone, 2026-12-06).
+    func seed(_ ids: Set<String>) {
+        availableIDs.formUnion(ids)
+    }
+
     /// Records a positive answer without probing, e.g. a prefetch that just
     /// finished downloading the card's derivative.
     func markAvailable(_ id: String) {

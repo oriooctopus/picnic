@@ -231,7 +231,10 @@ struct MyLifeView: View {
                 month: month,
                 sortStore: appState.sortStore,
                 photoLibrary: appState.photoLibrary,
-                mirrorQueue: appState.mirrorQueue
+                mirrorQueue: appState.mirrorQueue,
+                // The same set offlineCounts is built from: a month the grid
+                // shows in offline mode opens with those photos already there.
+                knownOnDevice: onDevice.union(downloaded.keys)
             ))
             .environmentObject(appState)
             .environmentObject(appState.outfitLog)

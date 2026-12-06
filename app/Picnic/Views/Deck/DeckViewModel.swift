@@ -193,7 +193,11 @@ final class DeckViewModel: ObservableObject {
         item.phAsset?.mediaType == .video
     }
 
-    init(month: MonthBucket, sortStore: SortStore, photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore) {
+    /// `knownOnDevice`: ids the caller already knows are on the phone (the My
+    /// Life grid passes the same set its offline counts come from), so offline
+    /// mode shows them on the first frame instead of waiting on the probe.
+    init(month: MonthBucket, sortStore: SortStore, photoLibrary: PhotoLibraryService, mirrorQueue: MirrorQueueStore,
+         knownOnDevice: Set<String> = []) {
         self.monthKey = month.key
         self.title = month.title
         self.sortStore = sortStore
@@ -208,6 +212,8 @@ final class DeckViewModel: ObservableObject {
         let newestFirst = UserDefaults.standard.bool(forKey: Self.newestFirstDefaultsKey)
         self.orderedItems = newestFirst ? items.reversed() : items
         wireAvailability()
+        // Before the first refresh, so offline-only's first visible list already has them.
+        availability.seed(knownOnDevice)
         // didSet doesn't fire for assignments inside init, so seed it here.
         // This is also what makes pendingDeleteIDs (and every other mark)
         // survive relaunch for free: refresh() derives them from
@@ -273,6 +279,13 @@ final class DeckViewModel: ObservableObject {
                 objectWillChange.send()
             }
         }
+    }
+
+    /// Seeds known on-device ids after init (remote decks, tests) and
+    /// re-derives at once, without the coalesced wait a probe answer takes.
+    func seedAvailable(_ ids: Set<String>) {
+        availability.seed(ids)
+        refresh(follow: currentItem?.id ?? lastAnchorID)
     }
 
     /// Probes every item for local availability, nearest the current card

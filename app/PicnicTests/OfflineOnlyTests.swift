@@ -61,6 +61,16 @@ final class OfflineOnlyTests: XCTestCase {
 
     private var containers: [ModelContainer] = []
 
+    /// Ids the grid already knows are on the phone show on the first frame of
+    /// an offline-only deck, with no probe and no coalesced wait.
+    func testSeededOnDeviceIDsShowImmediately() async throws {
+        let vm = try await makeDeck(count: 5)
+        vm.offlineOnly = true
+        XCTAssertTrue(vm.visibleItems.isEmpty, "nothing known yet")
+        vm.seedAvailable([id(1), id(3)])
+        XCTAssertEqual(vm.visibleItems.map(\.id), [id(1), id(3)])
+    }
+
     /// `loadedOnly` nil leaves the key unset (the real default: on); the other
     /// tests pin it off so they exercise offlineOnly / hideSorted alone.
     private func makeDeck(count: Int, decided: Set<Int> = [], loadedOnly: Bool? = false) async throws -> DeckViewModel {
