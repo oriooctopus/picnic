@@ -8,7 +8,7 @@ name: ota
 # outside this repo; it does not exist yet).
 on:
   push:
-    branches: [main]
+    branches: [build]
     paths-ignore:
       - "server/**"
       - ".github/workflows/sim-test.yml"
