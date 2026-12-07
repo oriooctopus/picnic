@@ -246,7 +246,10 @@ final class AppState: ObservableObject {
         isSeeding = false
         #elseif DEMO
         do {
-            try await DemoSeed.seedIfNeeded()
+            try await DemoSeed.seedIfNeeded { [weak self] in
+                self?.refreshMonths()
+                self?.isSeeding = false
+            }
         } catch {
             print("DemoSeed: seeding failed: \(error)")
         }

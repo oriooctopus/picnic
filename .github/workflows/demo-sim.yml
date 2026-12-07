@@ -33,17 +33,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p app/Picnic/DemoPhotos
-          IDS="10 11 12 13 14 15 16 17 18 19 21 23 24 25 27 28 29 30 32 33 34 35 37 38 39 40 41 42 43 44 45 46 47 49 50 51 52 53 54 55 56 57 58 59 61 62 63 66 67 68 69 70 71 72 74 75 76 77 78 79 80 81 82 83 84 85 87 88 89 90 92 93 94 95 98 99"
-          n=0
-          for id in $IDS; do
-            if [ $((n % 2)) -eq 0 ]; then dims="1200/1600"; else dims="1600/1200"; fi
-            out=$(printf "app/Picnic/DemoPhotos/demo_%02d.jpg" "$n")
-            curl -fsSL --retry 4 --retry-delay 2 -o "$out" "https://picsum.photos/id/$id/$dims"
-            test "$(stat -f%z "$out")" -gt 20000
-            n=$((n + 1))
-          done
+          awk '{printf "%s %s %s app/Picnic/DemoPhotos/demo_%03d.jpg\n", $1, $2, $3, NR}' .github/demo-photos.txt > /tmp/photo-jobs.txt
+          n=$(wc -l < /tmp/photo-jobs.txt | tr -d ' ')
+          # Download 8 at a time, then re-encode to JPEG q70.
+          xargs -P 8 -L 1 sh -c '
+            curl -fsSL --retry 4 --retry-delay 2 -o "$3" "https://picsum.photos/id/$0/$1/$2" &&
+            sips -s format jpeg -s formatOptions 70 "$3" --out "$3" >/dev/null &&
+            test "$(stat -f%z "$3")" -gt 10000' < /tmp/photo-jobs.txt
           echo "downloaded $n photos"
           ls app/Picnic/DemoPhotos | wc -l
+          du -sh app/Picnic/DemoPhotos
 
       - name: Generate Xcode project
         run: |
@@ -109,14 +108,30 @@ jobs:
           name: picnic-sim-app
           path: dist/Picnic-sim.zip
 
-      - name: Install, grant photos, run walkthrough
-        env:
-          TEST_RUNNER_DEMO_SHOT_DIR: ${{ github.workspace }}/shots
+      # Fresh simulator: grant photos, launch with no arguments and time the
+      # seeding from the app's own log.
+      - name: Install, grant photos, time seeding
         run: |
           set -eo pipefail
           mkdir -p shots
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
           xcrun simctl privacy "$SIM_UDID" grant photos "$BUNDLE_ID"
+          xcrun simctl launch --stdout="$GITHUB_WORKSPACE/seed-log.txt" --stderr="$GITHUB_WORKSPACE/seed-log.txt" "$SIM_UDID" "$BUNDLE_ID"
+          sleep 6
+          xcrun simctl io "$SIM_UDID" screenshot "$GITHUB_WORKSPACE/shots/00-launch-6s.png"
+          for i in $(seq 1 60); do
+            grep -q "all done" "$GITHUB_WORKSPACE/seed-log.txt" && break
+            sleep 3
+          done
+          cat "$GITHUB_WORKSPACE/seed-log.txt"
+          grep -q "all done" "$GITHUB_WORKSPACE/seed-log.txt"
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID"
+
+      - name: Run walkthrough
+        env:
+          TEST_RUNNER_DEMO_SHOT_DIR: ${{ github.workspace }}/shots
+        run: |
+          set -eo pipefail
           cd app
           xcodebuild test-without-building \
             -project Picnic.xcodeproj \
@@ -134,14 +149,6 @@ jobs:
           f=$(ls -t ~/Library/Logs/DiagnosticReports/Picnic*.ips 2>/dev/null | head -1)
           if [ -n "$f" ]; then head -c 3000 "$f"; fi
 
-      - name: Plain launch screenshot (no test runner)
-        if: always()
-        run: |
-          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
-          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
-          sleep 20
-          xcrun simctl io "$SIM_UDID" screenshot "$GITHUB_WORKSPACE/shots/00-plain-launch.png"
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -150,4 +157,5 @@ jobs:
             shots
             strings-scan.txt
             test-log.txt
+            seed-log.txt
           if-no-files-found: warn

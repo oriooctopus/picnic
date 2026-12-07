@@ -6,8 +6,8 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Demo build only: fills the Photos library on first launch with a
-/// camera-roll-like set (bundled sample photos, a few screenshots, a few short
-/// videos, and near-duplicate bursts) spread over 16 months.
+/// camera-roll-like set (bundled sample photos, screenshots, short videos and
+/// near-duplicate bursts) spread over 35 months.
 enum DemoSeed {
     enum DemoSeedError: Error { case noBundledPhotos, encodeFailed }
 
@@ -23,23 +23,38 @@ enum DemoSeed {
         let kind: Kind
     }
 
-    private static let firstYear = 2025
-    private static let firstMonth = 8
-    private static let monthCount = 16
+    private static let firstYear = 2024
+    private static let firstMonth = 1
+    private static let monthCount = 35 // Jan 2024 ... Nov 2026
 
-    static func seedIfNeeded() async throws {
+    /// Seeds newest month first in batches so the newest months show up within
+    /// seconds; `onBatch` runs after every batch is saved.
+    static func seedIfNeeded(onBatch: @escaping @MainActor @Sendable () -> Void) async throws {
         let bases = bundledPhotos()
         guard !bases.isEmpty else { throw DemoSeedError.noBundledPhotos }
-        let items = buildItems(baseCount: bases.count)
-        if isPresent(date: items[0].date) {
+        let items = buildItems(baseCount: bases.count).sorted { $0.date > $1.date }
+        if PHAsset.fetchAssets(with: nil).count > 0 {
             print("DemoSeed: already seeded")
             return
         }
-        print("DemoSeed: seeding \(items.count) assets")
-        let chunkSize = 12
-        for start in stride(from: 0, to: items.count, by: chunkSize) {
-            let chunk = Array(items[start..<min(start + chunkSize, items.count)])
-            let built = try await Task.detached(priority: .utility) { try await build(chunk, bases: bases) }.value
+        let clock = ContinuousClock()
+        let start = clock.now
+        func elapsed() -> String { "\(start.duration(to: clock.now))" }
+        print("DemoSeed: seeding \(items.count) assets from \(bases.count) base photos")
+        var chunks: [[Item]] = []
+        var i = 0
+        while i < items.count {
+            let size = chunks.isEmpty ? 30 : 50
+            chunks.append(Array(items[i..<min(i + size, items.count)]))
+            i += size
+        }
+        func builder(_ chunk: [Item]) -> Task<[Built], Error> {
+            Task.detached(priority: .userInitiated) { try await build(chunk, bases: bases) }
+        }
+        var next = builder(chunks[0])
+        for (index, _) in chunks.enumerated() {
+            let built = try await next.value
+            if index + 1 < chunks.count { next = builder(chunks[index + 1]) }
             try await PHPhotoLibrary.shared().performChanges {
                 for asset in built {
                     let request = PHAssetCreationRequest.forAsset()
@@ -54,23 +69,36 @@ enum DemoSeed {
                     request.creationDate = asset.date
                 }
             }
+            await onBatch()
+            if index == 0 { print("DemoSeed: first batch done at \(elapsed())") }
         }
-        print("DemoSeed: complete")
+        print("DemoSeed: all done at \(elapsed()), library holds \(PHAsset.fetchAssets(with: nil).count) assets")
     }
 
     // MARK: Plan
+
+    /// Smallest stride near 0.38 n that is coprime with n, so consecutive picks are far apart.
+    private static func coprimeStride(_ n: Int) -> Int {
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        var s = max(1, Int(Double(n) * 0.38))
+        while gcd(s, n) != 1 { s += 1 }
+        return s
+    }
 
     private static func buildItems(baseCount n: Int) -> [Item] {
         var items: [Item] = []
         var counter = 0
         var screenshots = 0
         var videos = 0
-        let stride = 7 // coprime with any count that is not a multiple of 7; see bundledPhotos()
+        let stride = coprimeStride(n)
         for m in 0..<monthCount {
             let absMonth = firstMonth - 1 + m
             let year = firstYear + absMonth / 12
             let month = absMonth % 12 + 1
-            let photos = 9 + (m * 7) % 6
+            // Uneven month sizes, heavier around summer and the holidays.
+            var photos = 15 + (m * 37 + 11) % 17
+            photos += [12: 12, 7: 9, 8: 9, 6: 5, 5: 3, 11: 2][month] ?? 0
+            photos = min(photos, 50)
             for j in 0..<photos {
                 let day = 1 + (j * 27) / photos
                 let hour = 8 + (j * 5) % 13
@@ -90,20 +118,16 @@ enum DemoSeed {
                     items.append(Item(date: makeDate(year, month, 1, 7, 20, seconds), kind: .burst(base: base, member: k)))
                 }
             }
-            if m % 3 == 0 && screenshots < 6 {
+            if m % 2 == 0 && screenshots < 15 {
                 items.append(Item(date: makeDate(year, month, 20, 18, 5, 0), kind: .screenshot(style: screenshots % 3)))
                 screenshots += 1
             }
-            if m % 3 == 2 && screenshots < 6 {
-                items.append(Item(date: makeDate(year, month, 9, 12, 40, 0), kind: .screenshot(style: (screenshots + 1) % 3)))
-                screenshots += 1
-            }
-            if m % 3 != 1 && videos < 5 {
+            if m % 3 == 0 && videos < 10 {
                 items.append(Item(date: makeDate(year, month, 24, 16, 30, 0), kind: .video(base: (counter * stride + 11) % n)))
                 videos += 1
             }
         }
-        return items.sorted { $0.date < $1.date }
+        return items
     }
 
     // MARK: Building
@@ -116,10 +140,7 @@ enum DemoSeed {
 
     private static func bundledPhotos() -> [URL] {
         let urls = Bundle.main.urls(forResourcesWithExtension: "jpg", subdirectory: nil) ?? []
-        var photos = urls.filter { $0.lastPathComponent.hasPrefix("demo_") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        // The stride used when picking photos must be coprime with the count.
-        while photos.count % 7 == 0 && photos.count > 1 { photos.removeLast() }
-        return photos
+        return urls.filter { $0.lastPathComponent.hasPrefix("demo_") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     private static func build(_ chunk: [Item], bases: [URL]) async throws -> [Built] {
@@ -127,12 +148,17 @@ enum DemoSeed {
         for item in chunk {
             switch item.kind {
             case .photo(let base, let use):
+                if use % 3 == 0 {
+                    out.append(Built(date: item.date, payload: .photo(try Data(contentsOf: bases[base]), "public.jpeg")))
+                    continue
+                }
                 guard let image = UIImage(contentsOfFile: bases[base].path) else { throw DemoSeedError.encodeFailed }
+                let small = scaled(image.size, longEdge: 1000)
                 let variant: UIImage
-                switch use % 3 {
-                case 0: variant = render(image, flip: false, zoom: 1.0, pan: .zero, brightness: 0, tint: nil)
-                case 1: variant = render(image, flip: true, zoom: 1.12, pan: CGPoint(x: 0.03, y: -0.02), brightness: 0.04, tint: nil)
-                default: variant = render(image, flip: false, zoom: 1.2, pan: CGPoint(x: -0.05, y: 0.04), brightness: -0.05, tint: UIColor(red: 1.0, green: 0.93, blue: 0.82, alpha: 1))
+                if use % 3 == 1 {
+                    variant = render(image, flip: true, zoom: 1.12, pan: CGPoint(x: 0.03, y: -0.02), brightness: 0.04, tint: nil, outputSize: small)
+                } else {
+                    variant = render(image, flip: false, zoom: 1.2, pan: CGPoint(x: -0.05, y: 0.04), brightness: -0.05, tint: UIColor(red: 1.0, green: 0.93, blue: 0.82, alpha: 1), outputSize: small)
                 }
                 out.append(Built(date: item.date, payload: .photo(try jpeg(variant), "public.jpeg")))
             case .burst(let base, let member):
@@ -140,7 +166,7 @@ enum DemoSeed {
                 let pans: [(CGFloat, CGFloat)] = [(0, 0), (0.012, -0.008), (-0.01, 0.012), (0.006, 0.01)]
                 let bright: [CGFloat] = [0, 0.03, -0.04, 0.015]
                 let variant = render(image, flip: false, zoom: 1.0 + 0.012 * CGFloat(member) + (member == 0 ? 0 : 0.04),
-                                     pan: CGPoint(x: pans[member].0, y: pans[member].1), brightness: bright[member], tint: nil)
+                                     pan: CGPoint(x: pans[member].0, y: pans[member].1), brightness: bright[member], tint: nil, outputSize: scaled(image.size, longEdge: 1000))
                 out.append(Built(date: item.date, payload: .photo(try jpeg(variant), "public.jpeg")))
             case .screenshot(let style):
                 out.append(Built(date: item.date, payload: .photo(try screenshotPNG(style: style), "public.png")))
@@ -155,8 +181,13 @@ enum DemoSeed {
         return out
     }
 
+    private static func scaled(_ size: CGSize, longEdge: CGFloat) -> CGSize {
+        let k = longEdge / max(size.width, size.height)
+        return CGSize(width: (size.width * k).rounded(), height: (size.height * k).rounded())
+    }
+
     private static func jpeg(_ image: UIImage) throws -> Data {
-        guard let data = image.jpegData(compressionQuality: 0.85) else { throw DemoSeedError.encodeFailed }
+        guard let data = image.jpegData(compressionQuality: 0.75) else { throw DemoSeedError.encodeFailed }
         return data
     }
 
@@ -251,12 +282,6 @@ enum DemoSeed {
     }
 
     // MARK: Helpers
-
-    private static func isPresent(date: Date) -> Bool {
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "creationDate == %@", date as NSDate)
-        return PHAsset.fetchAssets(with: options).count > 0
-    }
 
     private static func makeDate(_ y: Int, _ mo: Int, _ d: Int, _ h: Int, _ mi: Int, _ s: Int) -> Date {
         var comps = DateComponents()
