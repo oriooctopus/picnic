@@ -7,13 +7,6 @@ name: ota
 # (see README.md — that poller needs a parallel Picnic instance set up
 # outside this repo; it does not exist yet).
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "server/**"
-      - ".github/workflows/sim-test.yml"
-      - ".github/workflows/visual-walk.yml"
-      - "**/*.md"
   workflow_dispatch:
 
 concurrency:
