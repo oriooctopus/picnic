@@ -86,10 +86,12 @@ enum ThumbnailLoader {
     /// network allowed so the full image can follow. Extracted so the choice is
     /// pinned by a test: `.highQualityFormat` here would leave an offline
     /// iCloud card blank instead of low-res.
-    static func opportunisticOptions() -> PHImageRequestOptions {
+    /// `networkAllowed: false` is for a card already showing its screen-width
+    /// warm copy: only a local original may upgrade it, nothing downloads.
+    static func opportunisticOptions(networkAllowed: Bool = true) -> PHImageRequestOptions {
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = networkAllowed
         // Same reason as fullImage: without .exact the card holds a full-resolution bitmap.
         options.resizeMode = .exact
         return options
@@ -230,7 +232,7 @@ enum ThumbnailLoader {
     /// PhotoKit reports a cancel); cancelling the consuming task, or dropping
     /// out of the `for await`, cancels the underlying PHImageManager request,
     /// so a card that is swiped away stops downloading.
-    static func imageUpdates(for asset: PHAsset, targetSize: CGSize) -> AsyncStream<DeckImageUpdate> {
+    static func imageUpdates(for asset: PHAsset, targetSize: CGSize, networkAllowed: Bool = true) -> AsyncStream<DeckImageUpdate> {
         AsyncStream { continuation in
             #if DEBUG
             if let simulated = simulatedUpdates() {
@@ -239,7 +241,7 @@ enum ThumbnailLoader {
                 return
             }
             #endif
-            let options = opportunisticOptions()
+            let options = opportunisticOptions(networkAllowed: networkAllowed)
             let started = CACurrentMediaTime()
             let requestID = PHImageManager.default().requestImage(
                 for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options

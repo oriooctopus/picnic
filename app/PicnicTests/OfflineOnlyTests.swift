@@ -307,4 +307,17 @@ final class DeckAvailabilityCoalesceTests: XCTestCase {
         func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {}
     }
     #endif
+
+    /// The grid seeds the deck with ids it believes are on the phone; a stale
+    /// one (warm copy reclaimed by the OS) must not survive the deck's own
+    /// probe, or a loaded-only deck shows a card that then downloads.
+    func testProbeDropsAStaleSeededID() async {
+        let notCached = RemoteAlbumItem(albumId: "a", mediaKey: "gone", captureMs: 1, width: 1, height: 1, decision: nil,
+                                        thumbnailURL: URL(string: "fixture://gone")!, kind: .photo)
+        let availability = LocalAvailability()
+        availability.seed([notCached.id])
+        XCTAssertTrue(availability.isAvailable(notCached.id))
+        await availability.probe(items: [.remote(notCached)], startIndex: 0)
+        XCTAssertFalse(availability.isAvailable(notCached.id), "a seed the probe says is missing must be dropped")
+    }
 }

@@ -14,8 +14,8 @@ import UIKit
 /// a probe from "no" to "yes".
 ///
 /// Unprobed means unavailable. Offline-only mode must never show a card that
-/// turns out blank, so the safe default for "don't know yet" is hidden, and
-/// the set only ever grows (`markAvailable` / a positive probe).
+/// turns out blank, so the safe default for "don't know yet" is hidden. A probe answer is final for the deck's lifetime;
+/// a negative one also removes an id that `seed` put in.
 ///
 /// Results are cached for the deck's lifetime and never re-asked: a photo the
 /// probe called missing but the card load later downloaded stays "missing"
@@ -53,7 +53,7 @@ final class LocalAvailability {
     /// Starts from answers already known elsewhere: the on-device ids the My
     /// Life grid counts (`OfflineMonthScanner` / `OnDeviceStore` plus finished
     /// Download-screen items). Not marked probed, so the deck's own pass still
-    /// checks them. Without this every deck opened empty and re-probed from
+    /// checks them, and drops any that turn out stale. Without this every deck opened empty and re-probed from
     /// scratch, so a month the grid listed as offline opened on "No downloaded
     /// photos" (phone, 2026-12-06).
     func seed(_ ids: Set<String>) {
@@ -96,7 +96,12 @@ final class LocalAvailability {
             }
             while let (id, ok) = await group.next() {
                 probedIDs.insert(id)
-                if ok, availableIDs.insert(id).inserted {
+                // A negative answer also drops a SEEDED id: the grid's ids can
+                // be stale (the OS reclaims WarmThumbCache, iOS offloads an
+                // original), and keeping one put a card in a loaded-only deck
+                // that then had to download.
+                let changed = ok ? availableIDs.insert(id).inserted : availableIDs.remove(id) != nil
+                if changed {
                     pendingFlush += 1
                     if Self.shouldFlush(pending: pendingFlush, flushedFirst: flushedFirst) { pendingFlush = 0; flushedFirst = true; onChange?() }
                 }

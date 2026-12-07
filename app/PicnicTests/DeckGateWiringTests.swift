@@ -156,6 +156,27 @@ final class DeckGateWiringTests: XCTestCase {
         XCTAssertEqual(toastCount(blocked: false, translation: CGSize(width: -200, height: 0), velocity: CGPoint(x: -900, y: 0)), 0)
     }
 
+    /// A card showing its screen-width warm copy is the loaded card: the
+    /// loaded-only filter counted it as on the phone, so it must never say
+    /// "Downloading", whatever PhotoKit's local-only request answers after.
+    func testScreenCopyCardIsLoadedAndNeverShowsDownloading() {
+        var s = DeckCardImageState()
+        s.beginWithScreenCopy()
+        XCTAssertFalse(s.showsDownloading)
+        s.apply(update(image: true, degraded: true, inCloud: false))
+        XCTAssertFalse(s.showsDownloading, "a degraded local callback must not turn a warm card into 'Downloading'")
+        s.apply(update(image: false, degraded: false, inCloud: true))
+        XCTAssertFalse(s.showsICloudBadge, "no original on the phone is fine: the warm copy is the picture")
+        XCTAssertFalse(s.deleteBlocked)
+        XCTAssertEqual(s.quality, .full)
+        s.begin(prefetched: true)
+        XCTAssertTrue(s.showsDownloading, "the next card without a warm copy goes back to the normal fold")
+    }
+
+    func testScreenCopyCardAsksPhotoKitForLocalDataOnly() {
+        XCTAssertFalse(ThumbnailLoader.opportunisticOptions(networkAllowed: false).isNetworkAccessAllowed)
+    }
+
     // MARK: Loader options
 
     func testDeckLoadsOpportunisticallyWithNetworkAccess() {

@@ -596,20 +596,26 @@ struct DeckView: View {
             // Instant placeholder from the warm-up cache while PhotoKit loads,
             // when it is sharper than the promoted 600x800 peek (it is
             // screen-width now, see WarmThumbCache.targetSize).
+            // The warm copy is screen-width, so it IS the loaded card: the
+            // loaded-only / offline-only filters count it as on the phone, and
+            // the card must not then sit on "Downloading" while iCloud sends an
+            // original that looks no sharper. With it on screen, PhotoKit is
+            // asked for local data only (a local original may still upgrade it).
+            var hasScreenCopy = false
             if let cached = WarmThumbCache.image(for: loadingID), Self.pixelCount(cached) > shownPixels() {
                 currentImage = cached
                 currentImageAssetID = loadingID
-                // Pixels are on screen: if the full image never arrives (offline,
-                // a warm copy is what offline mode counted) the card must stay
-                // `.partial`, not fall to `.none` and block delete swipes.
-                imageState.begin(prefetched: true)
+                imageState.beginWithScreenCopy()
+                hasScreenCopy = true
             }
             // Low-res first, then full. A final result always replaces
             // currentImage; a degraded one only if it isn't a downgrade
             // (DeckCardImagePolicy.replacesShown). The stream ends on the final
             // result, and cancelling this task (the card changed) cancels the
             // PhotoKit request behind it.
-            for await update in ThumbnailLoader.imageUpdates(for: asset, targetSize: ThumbnailLoader.screenPixelSize) {
+            for await update in ThumbnailLoader.imageUpdates(
+                for: asset, targetSize: ThumbnailLoader.screenPixelSize, networkAllowed: !hasScreenCopy
+            ) {
                 // A2 gate: only trust this fetch if it's still for the asset
                 // actually on screen — see the doc comment above.
                 guard viewModel.currentItem?.id == loadingID else { break }

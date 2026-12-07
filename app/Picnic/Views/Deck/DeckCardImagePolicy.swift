@@ -78,6 +78,15 @@ struct DeckCardImageState: Equatable {
     /// without this a slow iCloud download looked exactly like a permanently
     /// blurry photo, with no badge and no spinner.
     private(set) var isFinal = false
+    /// The card is showing its WarmThumbCache copy. That copy is screen-width
+    /// (WarmThumbCache.targetSize), i.e. the same sharpness as the full card,
+    /// and it is what the loaded-only / offline-only filters count as "on the
+    /// phone". So the card is loaded: no "Downloading" badge, no iCloud badge,
+    /// and later PhotoKit callbacks cannot demote it. Before this, a warm-only
+    /// card began as `.partial` and asked iCloud for the original, so a month
+    /// opened under the offline filter showed "Downloading" on its first card
+    /// (phone, 2026-12-07).
+    private(set) var hasScreenCopy = false
 
     /// A new card became current. A prefetched stand-in is pixels on screen, but
     /// not the final image.
@@ -85,12 +94,25 @@ struct DeckCardImageState: Equatable {
         quality = prefetched ? .partial : .loading
         isInCloud = false
         isFinal = false
+        hasScreenCopy = false
+    }
+
+    /// A new card became current with its screen-width warm copy on screen
+    /// (see `hasScreenCopy`).
+    mutating func beginWithScreenCopy() {
+        quality = .full
+        isInCloud = false
+        isFinal = true
+        hasScreenCopy = true
     }
 
     /// Video cards have their own load/retry UI and are never delete-blocked.
     mutating func markVideo() { quality = .full; isFinal = true }
 
     mutating func apply(_ update: DeckImageUpdate) {
+        // The warm copy already is the loaded card; a local-only upgrade may
+        // still swap sharper pixels in (DeckView), but never changes the flags.
+        if hasScreenCopy { return }
         quality = DeckCardImagePolicy.next(after: quality, hasImage: update.image != nil, isDegraded: update.isDegraded)
         isInCloud = update.isInCloud
         // Same rule as ThumbnailLoader.imageUpdates: a degraded image is
