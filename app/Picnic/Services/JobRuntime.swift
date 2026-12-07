@@ -116,9 +116,13 @@ final class JobRuntime {
     /// polling follows the same rule and stops the moment we leave .active.
     func scenePhaseChanged(active: Bool) async {
         if active {
+            HangRecorder.shared.mark("jobs.active.start")
             mirrorQueue.startPolling()
+            HangRecorder.shared.mark("jobs.pollingStarted")
             await drainCoordinator.sceneBecameActive()
+            HangRecorder.shared.mark("jobs.drained")
             await mirrorQueue.refreshServerStatus()
+            HangRecorder.shared.mark("jobs.statusRefreshed")
         } else {
             mirrorQueue.stopPolling()
         }

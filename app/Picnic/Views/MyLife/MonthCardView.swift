@@ -54,6 +54,7 @@ struct MonthCardView: View {
     private let cornerRadius: CGFloat = 16
 
     var body: some View {
+        let _ = HangRecorder.shared.mark("monthCard.body")
         // Standard cell pattern: Color.clear drives layout sizing via
         // .aspectRatio(.fit), so the card's frame comes from the LazyVGrid's
         // flexible column width the same way every other cell in the grid

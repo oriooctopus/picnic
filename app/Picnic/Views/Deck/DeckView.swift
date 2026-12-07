@@ -135,6 +135,7 @@ struct DeckView: View {
     }
 
     var body: some View {
+        let _ = HangRecorder.shared.mark("deck.body")
         VStack(spacing: 0) {
             // Remote-album deck only: the persistent "ALBUM · Oliver!" strip
             // with the server's kept/left counter. The local deck never
@@ -292,6 +293,8 @@ struct DeckView: View {
         .task(id: "\(viewModel.currentIndex)#\(viewModel.visibleItems.count)#\(viewModel.unsortedCount)#\(viewModel.loadedOnly)") {
             prefetcher.onLocalAvailable = { [viewModel] id in viewModel.availability.markAvailable(id) }
             prefetcher.onRemoteAvailable = { [viewModel] id in viewModel.availability.markAvailable(id) }
+            HangRecorder.shared.mark("deck.prefetch.start")
+            defer { HangRecorder.shared.mark("deck.prefetch.end") }
             let source = viewModel.prefetchSource
             prefetcher.recenter(items: source.items, currentIndex: source.anchor, loadedOnly: viewModel.loadedOnly) { [viewModel] in
                 viewModel.availability.isAvailable($0)
@@ -483,6 +486,8 @@ struct DeckView: View {
     }
 
     private func loadCurrentImage() async {
+        HangRecorder.shared.mark("deck.loadImage.start")
+        defer { HangRecorder.shared.mark("deck.loadImage.end") }
         guard let item = viewModel.currentItem else {
             currentImage = nil; nextImage = nil; nextImageAssetID = nil
             videoController.clear()

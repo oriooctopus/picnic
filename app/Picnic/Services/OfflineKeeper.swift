@@ -111,7 +111,9 @@ final class OfflineKeeper: ObservableObject {
         #if DEBUG
         if ThumbnailLoader.simulatedUpdates() != nil || ThumbnailLoader.simulatePartiallyDownloaded { return }
         #endif
+        HangRecorder.shared.mark("keeper.start")
         let candidates = Self.candidates(months: months, isMonthSorted: isMonthSorted, isUnsorted: isUnsorted)
+        HangRecorder.shared.mark("keeper.candidates \(candidates.count)")
         task = Task { await run(candidates: candidates, onAvailable: onAvailable) }
     }
 
@@ -142,6 +144,7 @@ final class OfflineKeeper: ObservableObject {
         while !Task.isCancelled, available.count < Self.targetCount, index < candidates.count {
             let batch = Array(candidates[index..<min(index + Self.batchSize, candidates.count)])
             index += batch.count
+            HangRecorder.shared.mark("keeper.batch \(index)")
             let knownBefore = known
             let unknown = batch.filter { !knownBefore.contains($0.localIdentifier) }
             let probedOK = await Self.succeeded(in: unknown) { asset in
@@ -152,7 +155,9 @@ final class OfflineKeeper: ObservableObject {
                 ordered.append(id)
                 if knownBefore.contains(id) || probedOK.contains(id) { available.insert(id) }
             }
+            HangRecorder.shared.mark("keeper.probed \(probedOK.count)")
             store.add(probedOK)
+            HangRecorder.shared.mark("keeper.stored")
 
             let wanted = Set(Self.idsToDownload(ordered: ordered.filter { !failed.contains($0) },
                                                 available: available, target: Self.targetCount))
@@ -161,6 +166,7 @@ final class OfflineKeeper: ObservableObject {
             failed.formUnion(wanted.subtracting(downloaded))
             available.formUnion(downloaded)
             store.add(downloaded)
+            HangRecorder.shared.mark("keeper.downloaded \(downloaded.count)")
             availableCount = available.count
             if !downloaded.isEmpty { onAvailable(Array(downloaded)) }
         }
@@ -170,7 +176,9 @@ final class OfflineKeeper: ObservableObject {
         // a restarted pass (every sort restarts it) only renders the newcomers.
         guard !Task.isCancelled else { return }
         let warmIDs = Set(Self.idsToWarm(ordered: ordered, available: available, limit: Self.warmCount))
+        HangRecorder.shared.mark("keeper.warm.start")
         await ThumbnailLoader.warmCache(for: candidates.filter { warmIDs.contains($0.localIdentifier) })
+        HangRecorder.shared.mark("keeper.warm.end")
     }
 
     /// Ids in `assets` for which `work` returned true, run `maxConcurrent` at a

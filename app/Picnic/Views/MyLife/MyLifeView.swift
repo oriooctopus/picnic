@@ -80,7 +80,9 @@ struct MyLifeView: View {
 
     private func updateStorage() {
         guard offlineOnly else { return }
+        HangRecorder.shared.mark("myLife.updateStorage")
         storageMeter.update(ids: offlineReadyIDs)
+        HangRecorder.shared.mark("myLife.updateStorage.end")
     }
 
     /// `152 photos · 412 MB`. The count shows as soon as one is known (the
@@ -148,6 +150,7 @@ struct MyLifeView: View {
     }
 
     var body: some View {
+        let _ = HangRecorder.shared.mark("myLife.body")
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {

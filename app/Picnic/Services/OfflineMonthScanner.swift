@@ -96,6 +96,7 @@ final class OfflineMonthScanner: ObservableObject {
     /// `store.add` also drops them from the stored negatives; the pending
     /// negatives are cleared here too, or a flush would re-save a stale one.
     func markAvailable(_ ids: [String]) {
+        HangRecorder.shared.mark("scanner.markAvailable \(ids.count)")
         probedIDs.formUnion(ids)
         pendingNegative.subtract(ids)
         availableIDs.formUnion(ids)

@@ -145,6 +145,7 @@ final class OfflineDownloader: ObservableObject {
     /// following the newest unsorted months); a run interrupted by a previous
     /// process resumes here, once months are known.
     func update(months: [PlanMonth], pace: Double) {
+        HangRecorder.shared.mark("downloader.update")
         self.pace = pace
         self.months = months
         if !manualSelection && state == .idle {

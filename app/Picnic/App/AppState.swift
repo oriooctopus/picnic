@@ -269,9 +269,11 @@ final class AppState: ObservableObject {
                 isUnsorted: { [sortStore] in sortStore.state(forID: $0) == .unsorted }),
             pace: OfflineDownloadPlan.pace(timestamps: sortStore.sortTimestamps(since: paceCutoff))
         )
+        HangRecorder.shared.mark("refreshMonths.downloaderUpdated")
         // Months changed (launch, a deck closed after sorting): the unsorted
         // pool may have shrunk below the keeper's target.
         restartOfflineKeeper()
+        HangRecorder.shared.mark("refreshMonths.end")
     }
 
     /// (Re)starts the offline keeper over the current months; a no-op while the
