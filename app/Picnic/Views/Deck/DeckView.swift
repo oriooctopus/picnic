@@ -311,6 +311,7 @@ struct DeckView: View {
         // lands in viewModel.remoteError and shows in the alert below;
         // reopening the deck is the retry.
         .task {
+            HangRecorder.shared.mark("deck.task")
             if viewModel.isRemote { await viewModel.loadRemote() }
         }
         .task(id: "\(viewModel.currentItem?.id ?? "")#\(videoRetryNonce)") {
@@ -335,6 +336,7 @@ struct DeckView: View {
         // goes away — the other half of "no leaked AVPlayer" alongside
         // loadCurrentImage()'s per-card clear()/load() below.
         .onDisappear {
+            HangRecorder.shared.mark("deck.onDisappear")
             videoController.clear()
             prefetcher.cancelAll()
         }
@@ -349,6 +351,7 @@ struct DeckView: View {
             }
         }
         .onAppear {
+            HangRecorder.shared.mark("deck.onAppear")
             // Same run-loop turn as currentIndex advancing (see advance()'s
             // doc comment in DeckViewModel) — promotes the already-loaded
             // peek image into currentImage before the async .task above even
@@ -686,6 +689,7 @@ struct DeckView: View {
 
             ZStack(alignment: .topTrailing) {
                 Button {
+                    HangRecorder.shared.mark("deck.xTapped")
                     Task { await exitDeck() }
                 } label: {
                     Image(systemName: "xmark")
@@ -732,6 +736,7 @@ struct DeckView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 20)
                 .onEnded { value in
+                    HangRecorder.shared.mark("deck.topDrag.ended dy=\(Int(value.translation.height))")
                     if value.translation.height > 60 && abs(value.translation.width) < 60 {
                         dismiss()
                     }

@@ -218,6 +218,7 @@ struct MyLifeView: View {
             .contentMargins(.top, 4, for: .scrollContent)
             .contentMargins(.bottom, Self.tabBarClearance, for: .scrollContent)
             .onAppear {
+                HangRecorder.shared.mark("myLife.onAppear")
                 scrollProxy = proxy
                 appState.refreshMonths()
                 autoOpenLatestMonthIfNeeded()
@@ -318,6 +319,7 @@ struct MyLifeView: View {
                 lastSwipedKey: appState.sortStore.lastSwipedMonthKey, buckets: appState.monthBuckets
               ) else { return }
         appState.hasAutoOpenedLatestMonth = true
+        HangRecorder.shared.mark("autoOpen \(target)")
         // No slide-up: the deck should read as the screen the app opened on.
         var transaction = Transaction()
         transaction.disablesAnimations = true

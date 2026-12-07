@@ -305,6 +305,7 @@ final class DeckViewModel: ObservableObject {
     /// offline-only is on or the filter popover (which shows the ready count)
     /// is open, since each probe decodes a screen-size image.
     func probeAvailability() async {
+        HangRecorder.shared.mark("deck.probeAvailability")
         let anchor = currentItem.flatMap { item in orderedItems.firstIndex { $0.id == item.id } } ?? 0
         await availability.probe(items: orderedItems, startIndex: anchor)
     }
@@ -356,11 +357,14 @@ final class DeckViewModel: ObservableObject {
     /// deck would show them undecided again until they're sent.
     func loadRemote() async {
         guard let remote else { return }
+        HangRecorder.shared.mark("loadRemote.start")
         isLoadingRemote = true
-        defer { isLoadingRemote = false }
+        defer { isLoadingRemote = false; HangRecorder.shared.mark("loadRemote.end") }
         do {
             await flushRemotePending()
+            HangRecorder.shared.mark("loadRemote.flushed")
             let (snapshot, isCached) = try await remote.load()
+            HangRecorder.shared.mark("loadRemote.loaded \(snapshot.items.count) cached=\(isCached)")
             var counts = snapshot.counts
             if isCached {
                 var keep = 0, skip = 0
@@ -388,6 +392,7 @@ final class DeckViewModel: ObservableObject {
                 }
                 sortStore.seedStates(seeds, monthKey: monthKey)
             }
+            HangRecorder.shared.mark("loadRemote.seeded")
             remoteCounts = counts
             remoteTrimOverrides = [:]
             // orderedItems' didSet runs refresh(), which rebuilds visibleItems
@@ -517,6 +522,8 @@ final class DeckViewModel: ObservableObject {
     /// deck should try to keep showing (nil just clamps currentIndex back
     /// into range instead) — see `reanchorCurrentIndex(toFollow:)`.
     private func refresh(follow assetID: String?) {
+        HangRecorder.shared.mark("deck.refresh \(orderedItems.count)")
+        defer { HangRecorder.shared.mark("deck.refresh.end") }
         #if DEBUG
         refreshCount += 1
         #endif

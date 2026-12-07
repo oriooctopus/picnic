@@ -8,7 +8,10 @@ struct PicnicApp: App {
     @StateObject private var appState: AppState
 
     init() {
+        HangRecorder.shared.start()
+        HangRecorder.shared.mark("app.init")
         let state = AppState()
+        HangRecorder.shared.mark("appState.init.done")
         _appState = StateObject(wrappedValue: state)
         // BGTaskScheduler requires registration before launch finishes, i.e.
         // here, not in a view's .task.
@@ -27,6 +30,7 @@ struct PicnicApp: App {
                     await appState.bootstrap()
                 }
                 .onChange(of: scenePhase) { oldPhase, newPhase in
+                    HangRecorder.shared.mark("scenePhase.\(newPhase)")
                     // See JobRuntime.scenePhaseChanged (tested): foreground drains,
                     // polling stops when we leave .active.
                     if newPhase == .active { appState.offlineDownloader.resumeIfInterrupted() }

@@ -207,6 +207,16 @@ test('POST /trim-scan-report stores the latest backfill diagnostics and GET retu
   assert.deepEqual(got.report, { videos: [{ id: 'a', format: 'x' }] });
 });
 
+test('POST /diag/:name stores a named app diagnostic and GET returns it; auth required', async () => {
+  const noAuth = await fetch(`${base}/diag/launch-hangs`, { method: 'POST', body: '{}' });
+  assert.equal(noAuth.status, 401);
+  const body = { hangs: [{ start: 1.2, ms: 900 }], marks: [{ t: 1.3, name: 'refreshMonths.start' }] };
+  const post = await fetch(`${base}/diag/launch-hangs`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
+  assert.equal(post.status, 200);
+  const got = await (await fetch(`${base}/diag/launch-hangs`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  assert.deepEqual(got.report, body);
+});
+
 test('classifyReplaceCandidate: duration, not name, tells the trimmed copy from the original', () => {
   const job = { filename: 'IMG_3699.MOV', replace: { durationSec: 42.66 } };
   const up = 'IMG_3699-trim.MOV';

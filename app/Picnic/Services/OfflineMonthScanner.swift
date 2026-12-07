@@ -76,6 +76,7 @@ final class OfflineMonthScanner: ObservableObject {
     /// skipping manually sorted months, sorted items and anything already
     /// probed. Cancels a pass already running; what it learned is kept.
     func scan(months: [MonthBucket], isMonthSorted: @escaping (String) -> Bool, isUnsorted: @escaping (PHAsset) -> Bool) {
+        HangRecorder.shared.mark("offlineScanner.scan")
         task?.cancel()
         // Months not loaded yet (PhotoKit still answering): stay "checking";
         // the grid calls scan again when the buckets arrive.

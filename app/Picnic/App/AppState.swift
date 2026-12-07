@@ -176,6 +176,8 @@ final class AppState: ObservableObject {
     }
 
     func bootstrap() async {
+        HangRecorder.shared.mark("bootstrap.start")
+        defer { HangRecorder.shared.mark("bootstrap.end") }
         // The job-side sequence (listen for network, settle armed jobs, first
         // drain, or just allow foreground drains without photo access) lives in
         // JobRuntime.bootstrap, which is tested; only the library work is here.
@@ -246,7 +248,11 @@ final class AppState: ObservableObject {
     }
 
     func refreshMonths() {
-        monthBuckets = photoLibrary.fetchMonthBuckets()
+        HangRecorder.shared.mark("refreshMonths.start")
+        let fetched = photoLibrary.fetchMonthBuckets()
+        HangRecorder.shared.mark("refreshMonths.fetched \(fetched.reduce(0) { $0 + $1.assets.count })")
+        monthBuckets = fetched
+        HangRecorder.shared.mark("refreshMonths.published")
         // Also runs after every deck dismissal (MyLifeView), so the download
         // plan's unsorted lists follow what was just sorted.
         let paceCutoff = Date().addingTimeInterval(-Double(OfflineDownloadPlan.paceWindowDays) * 86_400)

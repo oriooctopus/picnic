@@ -443,6 +443,30 @@ export function createApp({
         return send(res, 200, { ok: true });
       }
 
+      const diagMatch = /^\/diag\/([a-z0-9-]+)$/.exec(url.pathname);
+      if (diagMatch && (req.method === 'POST' || req.method === 'GET')) {
+        // Named app diagnostics (e.g. launch-hangs: the app's main-thread
+        // stall log, see HangRecorder.swift). Same latest-wins JSON file
+        // pattern as /trim-scan-report above, one file per name.
+        if (!requireAuth(req, res)) return;
+        const file = join(replaceDir(), `diag-${diagMatch[1]}.json`);
+        if (req.method === 'GET') {
+          if (!existsSync(file)) return send(res, 404, { error: 'no report yet' });
+          return send(res, 200, JSON.parse(readFileSync(file, 'utf8')));
+        }
+        const chunks = [];
+        let size = 0;
+        for await (const c of req) {
+          size += c.length;
+          if (size > 1_000_000) return send(res, 413, { error: 'report too large' });
+          chunks.push(c);
+        }
+        const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        mkdirSync(replaceDir(), { recursive: true });
+        writeFileSync(file, JSON.stringify({ receivedAt: new Date().toISOString(), report }, null, 1));
+        return send(res, 200, { ok: true });
+      }
+
       if (req.method === 'POST' && url.pathname === '/replace') {
         // Trim-replace upload: the app trimmed a video and sends the trimmed
         // file so the worker can swap it into Google Photos (upload the trim,
