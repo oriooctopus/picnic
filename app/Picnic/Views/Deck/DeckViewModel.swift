@@ -90,6 +90,18 @@ final class DeckViewModel: ObservableObject {
             refresh(follow: currentItem?.id)
         }
     }
+    static let hideScreenshotsDefaultsKey = "deck.hideScreenshots"
+    @Published var hideScreenshots = UserDefaults.standard.bool(forKey: DeckViewModel.hideScreenshotsDefaultsKey) {
+        didSet {
+            UserDefaults.standard.set(hideScreenshots, forKey: DeckViewModel.hideScreenshotsDefaultsKey)
+            refresh(follow: currentItem?.id ?? lastAnchorID)
+        }
+    }
+    /// Pure so it can be unit-tested without a PHAsset. Remote items have no
+    /// subtypes and are never screenshots.
+    nonisolated static func isShown(subtypes: PHAssetMediaSubtype, hideScreenshots: Bool) -> Bool {
+        !(hideScreenshots && subtypes.contains(.photoScreenshot))
+    }
     /// Offline-only mode: the deck steps through ONLY items whose full-quality
     /// image is already on this phone (see `LocalAvailability`). Persisted the
     /// same way and for the same reason as `hideSorted`.
@@ -530,8 +542,10 @@ final class DeckViewModel: ObservableObject {
         // deck can never show a card that would load blank). It does not
         // touch `marks`, `pendingDeleteIDs` or Compare groups below, so no
         // sort or delete state depends on what is downloaded.
+        let hideScreenshots = hideScreenshots
         visibleItems = orderedItems.filter { item in
             (!hideSorted || (marks[item.id] ?? .unsorted) == .unsorted)
+                && Self.isShown(subtypes: item.phAsset?.mediaSubtypes ?? [], hideScreenshots: hideScreenshots)
                 && (!offlineOnly || availability.isAvailable(item.id))
                 && (!loadedOnly || availability.isAvailable(item.id))
         }

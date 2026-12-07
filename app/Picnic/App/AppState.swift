@@ -87,6 +87,7 @@ final class AppState: ObservableObject {
         // constructed, hence here in init() rather than in bootstrap().
         if args.contains("--reset-hide-sorted") {
             UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: DeckViewModel.hideScreenshotsDefaultsKey)
         }
         // Same persistence story for offline-only mode: left on by one test it
         // would hide every undownloaded item from all later tests' decks.

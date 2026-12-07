@@ -1205,7 +1205,7 @@ struct DeckView: View {
                 // where it would mass-keep (= queue downloads for) everything
                 // before the current card. markSortedUpToCurrent also no-ops
                 // for remote as a second line of defense.
-                HideSortedPopover(hideSorted: $viewModel.hideSorted, offlineOnly: $viewModel.offlineOnly,
+                HideSortedPopover(hideSorted: $viewModel.hideSorted, hideScreenshots: $viewModel.hideScreenshots, offlineOnly: $viewModel.offlineOnly,
                                   loadedOnly: $viewModel.loadedOnly,
                                   newestFirst: $viewModel.newestFirst,
                                   offlineReadyAhead: viewModel.offlineReadyAhead, markSortedToHere: {

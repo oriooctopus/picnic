@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HideSortedPopover: View {
     @Binding var hideSorted: Bool
+    @Binding var hideScreenshots: Bool
     @Binding var offlineOnly: Bool
     @Binding var loadedOnly: Bool
     @Binding var newestFirst: Bool
@@ -35,6 +36,18 @@ struct HideSortedPopover: View {
             // stable "on"/"off" string to assert on instead of trying to
             // infer state from the symbol name.
             .accessibilityValue(hideSorted ? "on" : "off")
+
+            Button {
+                hideScreenshots.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: hideScreenshots ? "checkmark.square.fill" : "square")
+                    Text("Screenshots")
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("deck.hideScreenshotsToggle")
+            .accessibilityValue(hideScreenshots ? "on" : "off")
 
             Button {
                 loadedOnly.toggle()
