@@ -241,6 +241,12 @@ final class AppState: ObservableObject {
             }
             refreshMonths()
         }
+        // UI-test only: put every seeded photo's screen-width copy in
+        // WarmThumbCache before the grid appears, so a deck card's warm copy
+        // exists when it loads (the real warm-up races the first card).
+        if ProcessInfo.processInfo.arguments.contains("--prewarm-library") {
+            await ThumbnailLoader.warmCache(for: monthBuckets.flatMap(\.assets))
+        }
         isSeeding = false
         #else
         refreshMonths()

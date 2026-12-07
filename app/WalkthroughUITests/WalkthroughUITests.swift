@@ -4282,6 +4282,20 @@ final class WalkthroughUITests: XCTestCase {
         capture("loaded-only-loading")
     }
 
+    /// A card whose screen-width copy is already in WarmThumbCache counts as
+    /// loaded (the loaded-only filter keeps it), so it must never show the
+    /// "Downloading" badge, even while iCloud's full image is still in flight.
+    func testWarmCopyCardNeverShowsDownloadingBadge() throws {
+        relaunch(withExtraArguments: ["--reset-hide-sorted", "--reset-offline-only", "--reset-sort-state",
+                                      "--prewarm-library", "--loaded-only", "--simulate-icloud-downloading"])
+        let deckCard = openMayDeck()
+        XCTAssertTrue(deckCard.exists)
+        Thread.sleep(forTimeInterval: 2.0)
+        capture("warm-copy-card-no-downloading-badge", delay: 0.2)
+        let badge = app.descendants(matching: .any)["deck.downloadingBadge"].firstMatch
+        XCTAssertFalse(badge.exists, "A card showing its warm screen-width copy must not show the Downloading badge")
+    }
+
     /// Pinch on the deck card must zoom the photo. Asserted on pixels by the
     /// workflow/offline diff of 60-pinch-before vs 60-pinch-after, not on frames.
     func test60DeckPinchZoomsPhoto() throws {
