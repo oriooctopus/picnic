@@ -6,8 +6,9 @@ struct MonthCardView: View {
     /// Observed directly: AppState doesn't forward SortStore's changes, so
     /// without this the context-menu sort toggles never redrew the card.
     @ObservedObject var sortStore: SortStore
-    /// Observed so the downloaded badge appears as a run completes a month.
-    @ObservedObject var downloader: OfflineDownloader
+    /// Observed so the downloaded badge follows what is verified on the phone:
+    /// a Download run feeds it, and a probe that finds a photo evicted drops it.
+    @ObservedObject var scanner: OfflineMonthScanner
     /// Observed so the card shows the ambient Clean up state.
     @ObservedObject var scans: ReconcileScanStore
     let month: MonthBucket
@@ -26,9 +27,12 @@ struct MonthCardView: View {
     }
 
     /// Every unsorted photo of the month is on the device (screen size or better).
+    /// Reads the scanner, not `OfflineDownloader.isDone`: that is a log of past
+    /// downloads, and iOS evicting them afterwards left the badge on months with
+    /// zero photos ready offline.
     private var isDownloaded: Bool {
         let ids = month.assets.filter { $0.mediaType == .image && sortStore.state(for: $0) == .unsorted }.map(\.localIdentifier)
-        return !ids.isEmpty && ids.allSatisfy { downloader.isDone($0, quality: .screen) }
+        return !ids.isEmpty && ids.allSatisfy { scanner.availableIDs.contains($0) }
     }
 
     /// The seeded UI-test launches have no server: they open the review screen directly.

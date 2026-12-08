@@ -18,10 +18,6 @@ struct MyLifeView: View {
     /// read through @AppStorage so a toggle flipped inside a deck's popover
     /// updates this grid too.
     @AppStorage(DeckViewModel.offlineOnlyDefaultsKey) private var offlineOnly = false
-    /// Mirror of `offlineDownloader.completed`: AppState does not forward the
-    /// downloader's changes, so without this the filtered grid would not pick
-    /// up months a running download finishes.
-    @State private var downloaded: [String: OfflineDownloader.Quality] = [:]
     /// Mirror of `offlineScanner.availableIDs` / `isScanning`, same reason:
     /// photos found on the phone without going through the Download screen.
     @State private var onDevice: Set<String> = []
@@ -77,7 +73,9 @@ struct MyLifeView: View {
         let months = appState.monthBuckets.map { (key: $0.key, ids: $0.assets.map(\.localIdentifier)) }
         let isMonthSorted: (String) -> Bool = { sortStore.isMonthManuallySorted($0) }
         let isUnsorted: (String) -> Bool = { sortStore.state(forID: $0) == .unsorted }
-        let isDownloaded: (String) -> Bool = { downloaded[$0] != nil || onDevice.contains($0) }
+        // onDevice only, not the downloader's `completed`: that is a log of past
+        // downloads iOS may since have evicted (the scanner feeds and prunes it).
+        let isDownloaded: (String) -> Bool = { onDevice.contains($0) }
         return OfflineSnapshot(
             counts: OfflineMode.readyCounts(months: months, isMonthSorted: isMonthSorted,
                                             isUnsorted: isUnsorted, isDownloaded: isDownloaded),
@@ -207,7 +205,7 @@ struct MyLifeView: View {
 
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                             ForEach(entry.months) { month in
-                                MonthCardView(sortStore: appState.sortStore, downloader: appState.offlineDownloader, scans: appState.reconcileScans, month: month,
+                                MonthCardView(sortStore: appState.sortStore, scanner: appState.offlineScanner, scans: appState.reconcileScans, month: month,
                                               offlineCount: offline.counts?[month.key])
                                     .environmentObject(appState)
                                     .onTapGesture { selectedMonth = month }
@@ -242,7 +240,6 @@ struct MyLifeView: View {
             // seeding — so watch both signals rather than either alone.
             .onChange(of: appState.monthBuckets.map(\.id)) { _, _ in autoOpenLatestMonthIfNeeded() }
             .onChange(of: appState.isSeeding) { _, _ in autoOpenLatestMonthIfNeeded() }
-            .onReceive(appState.offlineDownloader.$completed) { downloaded = $0 }
             .onReceive(appState.offlineScanner.$availableIDs) { onDevice = $0 }
             .onReceive(appState.offlineScanner.$isScanning) { isScanning = $0 }
             .onReceive(appState.offlineScanner.$showsChecking) { showsChecking = $0 }
@@ -275,7 +272,7 @@ struct MyLifeView: View {
                 mirrorQueue: appState.mirrorQueue,
                 // The same set the offline snapshot is built from: a month the grid
                 // shows in offline mode opens with those photos already there.
-                knownOnDevice: onDevice.union(downloaded.keys)
+                knownOnDevice: onDevice
             ))
             .environmentObject(appState)
             .environmentObject(appState.outfitLog)
@@ -352,6 +349,7 @@ struct MyLifeView: View {
         let sortStore = appState.sortStore
         appState.offlineScanner.scan(
             months: appState.monthBuckets,
+            recheck: Set(appState.offlineDownloader.completed.keys),
             isMonthSorted: { sortStore.isMonthManuallySorted($0) },
             isUnsorted: { sortStore.state(for: $0) == .unsorted }
         )

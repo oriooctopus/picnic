@@ -173,6 +173,10 @@ final class AppState: ObservableObject {
         onDeviceStore = store
         offlineScanner = OfflineMonthScanner(store: store)
         offlineKeeper = OfflineKeeper(store: store)
+        // The scanner's verified set is the one answer to "is it on the phone";
+        // the downloader feeds it and is corrected by it (see `forget`).
+        offlineDownloader.onDownloaded = { [offlineScanner] in offlineScanner.markAvailable($0) }
+        offlineScanner.onMissing = { [offlineDownloader] in offlineDownloader.forget($0) }
     }
 
     func bootstrap() async {

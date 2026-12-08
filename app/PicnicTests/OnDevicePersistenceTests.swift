@@ -110,6 +110,31 @@ final class OnDevicePersistenceTests: XCTestCase {
         XCTAssertEqual(Set(second.values), ["yes", "new"], "only the stored positive's re-verify and the never-probed photo are probed")
     }
 
+    /// The phone bug (Dec 2026): Feb 2026 wore the downloaded badge with zero
+    /// photos ready offline, because the downloader's `completed` log outlived
+    /// iOS evicting the photos. A scan given that log re-probes its claims, even
+    /// stored negatives, and reports the missing ones so the log can drop them.
+    func testRecheckReprobesClaimedNegativesAndReportsMissing() async {
+        let url = tempURL()
+        let first = OfflineMonthScanner(store: OnDeviceStore(url: url), probe: { _, _ in false })
+        await scan(first, ids: ["evicted", "back"])
+        XCTAssertEqual(OnDeviceStore(url: url).negativeIDs, ["evicted", "back"])
+
+        let probed = LockedList()
+        let scanner = OfflineMonthScanner(store: OnDeviceStore(url: url), probe: { asset, _ in
+            probed.append(asset.localIdentifier)
+            return asset.localIdentifier == "back"
+        })
+        var missing: [String] = []
+        scanner.onMissing = { missing += $0 }
+        let month = MonthBucket(year: 2026, month: 2, assets: ["evicted", "back"].map(asset))
+        scanner.scan(months: [month], recheck: ["evicted", "back"], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
+        await scanner.waitForCompletion()
+        XCTAssertEqual(Set(probed.values), ["evicted", "back"], "claimed photos are re-probed despite stored negatives")
+        XCTAssertEqual(missing, ["evicted"])
+        XCTAssertEqual(scanner.availableIDs, ["back"])
+    }
+
     func testMarkAvailableTurnsStoredNegativeIntoPositive() async {
         let url = tempURL()
         let store = OnDeviceStore(url: url)

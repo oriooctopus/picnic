@@ -41,6 +41,28 @@ final class OfflineDownloaderTests: XCTestCase {
         return d
     }
 
+    /// A completed download reports itself (the scanner's on-device set is fed
+    /// from here), and `forget` (an evicted photo) makes it pending again and
+    /// survives a relaunch, so the Download screen fetches it once more.
+    func testDownloadReportsAndForgetRequeues() async {
+        let e = env()
+        let d = make(e, FetchRecorder())
+        var reported: Set<String> = []
+        d.onDownloaded = { reported.formUnion($0) }
+        d.setLimit(1, for: monthA)
+        d.setLimit(0, for: monthB)
+        d.resume()
+        while d.state == .running { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reported, ["a0"])
+        XCTAssertTrue(d.isDone("a0", quality: .screen))
+
+        d.forget(["a0"])
+        XCTAssertFalse(d.isDone("a0", quality: .screen))
+        XCTAssertEqual(d.remainingCount, 1)
+        let again = OfflineDownloader(defaults: e.0, directory: e.1, fetch: FetchRecorder().fetch)
+        XCTAssertFalse(again.isDone("a0", quality: .screen), "forget must persist")
+    }
+
     func testSetLimitCutsQueueAndZeroDeselects() {
         let d = make(env(), FetchRecorder())
         d.setLimit(3, for: monthA)

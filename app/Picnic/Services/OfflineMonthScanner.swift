@@ -51,6 +51,9 @@ final class OfflineMonthScanner: ObservableObject {
     private var pendingAvailable: Set<String> = []
     private var pendingNegative: Set<String> = []
     private var task: Task<Void, Never>?
+    /// Called with photos a probe found NOT on the phone. AppState routes it
+    /// to `OfflineDownloader.forget`, so an evicted download stops counting.
+    var onMissing: (([String]) -> Void)?
 
     /// The probe. Injectable for tests.
     typealias Probe = @Sendable (PHAsset, Int) async -> Bool
@@ -75,7 +78,12 @@ final class OfflineMonthScanner: ObservableObject {
     /// Restarts the pass over `months` (newest first, as the grid lists them),
     /// skipping manually sorted months, sorted items and anything already
     /// probed. Cancels a pass already running; what it learned is kept.
-    func scan(months: [MonthBucket], isMonthSorted: @escaping (String) -> Bool, isUnsorted: @escaping (PHAsset) -> Bool) {
+    /// `recheck`: ids some other record claims are on the phone (the
+    /// downloader's `completed`). Any of them not already a known positive
+    /// is probed again even if stored as a negative, so a stale claim is
+    /// settled one way or the other instead of lingering.
+    func scan(months: [MonthBucket], recheck: Set<String> = [],
+              isMonthSorted: @escaping (String) -> Bool, isUnsorted: @escaping (PHAsset) -> Bool) {
         HangRecorder.shared.mark("offlineScanner.scan")
         task?.cancel()
         // Months not loaded yet (PhotoKit still answering): stay "checking";
@@ -88,6 +96,9 @@ final class OfflineMonthScanner: ObservableObject {
         // match the generation, and clear isScanning mid-scan.
         generation += 1
         let myGeneration = generation
+        let unsettled = recheck.subtracting(availableIDs)
+        probedIDs.subtract(unsettled)
+        store.removeNegatives(unsettled)
         task = Task { await run(months: months, generation: myGeneration, isMonthSorted: isMonthSorted, isUnsorted: isUnsorted) }
     }
 
@@ -201,6 +212,7 @@ final class OfflineMonthScanner: ObservableObject {
     private func flush() {
         if !pendingNegative.isEmpty {
             store.addNegatives(pendingNegative)
+            onMissing?(Array(pendingNegative))
             pendingNegative.removeAll()
         }
         guard !pendingAvailable.isEmpty else { return }

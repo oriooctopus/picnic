@@ -340,16 +340,20 @@ final class DeckViewModel: ObservableObject {
         return (items, anchor)
     }
 
-    /// Fetches the server's listing and makes it the deck. The server is the
-    /// source of truth: every item's SortStore entry is OVERWRITTEN from the
-    /// server's decision (including back to .unsorted), so a stale local cache
-    /// (e.g. the album was reset server-side) can never hide an undecided item.
     /// Opens on the first undecided item so a resumed triage continues where
     /// it left off. Failure is surfaced via `remoteError`, not retried.
     ///
+    /// Stale-while-revalidate: when a listing was saved, the deck shows it
+    /// FIRST (before the flush and the fetch), so a weak connection never
+    /// leaves the deck empty behind a spinner. Without it `orderedItems` stays
+    /// empty until the fetch's 30s timeout, so the ready-offline count reads 0
+    /// and the prefetcher has nothing to window over even though the disk
+    /// cache already holds the images. The server's answer then replaces it,
+    /// keeping the card the user is on (they may have swiped during the fetch).
+    ///
     /// Offline: queued swipes are sent first (so the listing already includes
-    /// them). With the server unreachable the deck opens from the last saved
-    /// listing instead. That listing predates swipes made since it was saved,
+    /// them). With the server unreachable the deck stays on the saved
+    /// listing. That listing predates swipes made since it was saved,
     /// so there SortStore wins over the listing's decision (SortStore holds
     /// every swipe made on this phone, sent or queued) and the counter is
     /// recounted from the merged states. Online, swipes still queued (flush

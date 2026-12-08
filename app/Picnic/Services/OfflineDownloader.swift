@@ -88,6 +88,11 @@ final class OfflineDownloader: ObservableObject {
 
     var inFlightCount: Int { inFlight.count }
 
+    /// Called with each photo a run downloads. AppState routes it to
+    /// `OfflineMonthScanner.markAvailable`, the app's one record of what is on
+    /// the phone; `completed` alone is not that record (see `forget`).
+    var onDownloaded: (([String]) -> Void)?
+
     private let fetch: Fetch
     private let defaults: UserDefaults
     private let completedURL: URL
@@ -346,12 +351,24 @@ final class OfflineDownloader: ObservableObject {
             lastError = "\(item.id): \(failure)"
         } else {
             completed[item.id] = item.isVideo ? .original : q
+            onDownloaded?([item.id])
             completionDates.append(Date())
             if completionDates.count > Self.etaWindow { completionDates.removeFirst() }
             unsavedCompletions += 1
             if unsavedCompletions >= Self.saveEvery { saveCompleted(); refreshFreeSpace() }
         }
         pump()
+    }
+
+    /// Drops photos the on-device probe found missing. `completed` records a
+    /// past download, and iOS "Optimize iPhone Storage" can evict the photo
+    /// afterwards; a stale entry made months show the downloaded badge with
+    /// zero photos ready offline (Feb 2026 on the phone, Dec 2026) and made
+    /// the Download screen skip them as done. Forgotten, they queue again.
+    func forget<S: Sequence>(_ ids: S) where S.Element == String {
+        var changed = false
+        for id in ids where completed.removeValue(forKey: id) != nil { changed = true }
+        if changed { saveCompleted() }
     }
 
     // MARK: Persistence
