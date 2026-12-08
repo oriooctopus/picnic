@@ -366,8 +366,10 @@ final class DeckViewModel: ObservableObject {
         defer { isLoadingRemote = false; HangRecorder.shared.mark("loadRemote.end") }
         do {
             let cached = try remote.cachedSnapshot()
+            var landedOn: String?
             if let cached {
                 try applyRemote(cached, isCached: true, keepCurrentCard: false)
+                landedOn = currentItem?.id
                 isLoadingRemote = false
             }
             await flushRemotePending()
@@ -377,7 +379,11 @@ final class DeckViewModel: ObservableObject {
             // Unreachable: load() handed back the same saved listing we are
             // already showing, so re-applying would only reset the user's card.
             if isCached && cached != nil { return }
-            try applyRemote(snapshot, isCached: isCached, keepCurrentCard: cached != nil)
+            // Only a card the user moved to during the fetch is kept. Still on the
+            // card the saved listing landed on, the server answer re-lands on the
+            // first undecided item, which is where a rejected swipe resurfaces.
+            try applyRemote(snapshot, isCached: isCached,
+                            keepCurrentCard: cached != nil && currentItem?.id != landedOn)
         } catch {
             remoteError = "\(error)"
         }
