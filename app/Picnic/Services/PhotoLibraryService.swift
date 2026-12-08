@@ -56,6 +56,10 @@ final class PhotoLibraryService: ObservableObject {
     }
 
     func originalFilename(for asset: PHAsset) -> String {
+        Self.originalFilename(for: asset)
+    }
+
+    nonisolated static func originalFilename(for asset: PHAsset) -> String {
         PHAssetResource.assetResources(for: asset).first?.originalFilename ?? asset.localIdentifier
     }
 

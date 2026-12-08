@@ -295,17 +295,27 @@ enum TrimBackfillScanner {
     static func candidates(store: TrimReplaceStore, directory: URL = TrimReplaceStore.defaultDirectory) async -> [TrimBackfillCandidate] {
         let scannedURL = directory.appendingPathComponent("scanned-v2.json")
         var scanned = (try? JSONDecoder().decode([String: Double].self, from: Data(contentsOf: scannedURL))) ?? [:]
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
-        let videos = PHAsset.fetchAssets(with: options)
-        var toInspect: [(PHAsset, Double)] = []
-        videos.enumerateObjects { asset, _, _ in
-            // Cheap pre-filter: an edited video has a rendered full-size resource.
-            guard PHAssetResource.assetResources(for: asset).contains(where: { $0.type == .fullSizeVideo }) else { return }
-            let stamp = asset.modificationDate?.timeIntervalSince1970 ?? 0
-            if scanned[asset.localIdentifier] == stamp { return }
-            toInspect.append((asset, stamp))
+        // Off the main thread: assetResources(for:) is a synchronous PhotoKit
+        // fetch per video, and on the phone this walk froze the launch deck
+        // (X and every other tap dead) for 5 s (HangRecorder, Dec 2026).
+        HangRecorder.shared.mark("trimScan.start")
+        let alreadyScanned = scanned
+        let toInspect: [(PHAsset, Double)] = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let options = PHFetchOptions()
+                options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+                var found: [(PHAsset, Double)] = []
+                PHAsset.fetchAssets(with: options).enumerateObjects { asset, _, _ in
+                    // Cheap pre-filter: an edited video has a rendered full-size resource.
+                    guard PHAssetResource.assetResources(for: asset).contains(where: { $0.type == .fullSizeVideo }) else { return }
+                    let stamp = asset.modificationDate?.timeIntervalSince1970 ?? 0
+                    if alreadyScanned[asset.localIdentifier] == stamp { return }
+                    found.append((asset, stamp))
+                }
+                cont.resume(returning: found)
+            }
         }
+        HangRecorder.shared.mark("trimScan.listed \(toInspect.count)")
         var found: [TrimBackfillCandidate] = []
         var rows: [ScanRow] = []
         for (asset, stamp) in toInspect {

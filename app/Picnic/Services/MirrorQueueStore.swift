@@ -35,9 +35,18 @@ struct MirrorDeletePrep {
     /// must never block the user's actual deletion. A missing thumbnail is fine.
     @MainActor
     static func gather(_ assets: [PHAsset], photoLibrary: PhotoLibraryService) async -> MirrorDeletePrep {
-        MirrorDeletePrep(
+        // Filenames off the main thread: one synchronous PhotoKit fetch per
+        // asset, so a 200-photo commit froze the deck before the system prompt.
+        let filenames: [String: String] = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: Dictionary(uniqueKeysWithValues: assets.map {
+                    ($0.localIdentifier, PhotoLibraryService.originalFilename(for: $0))
+                }))
+            }
+        }
+        return MirrorDeletePrep(
             infos: assets.map(MirrorAssetInfo.init),
-            filenames: Dictionary(uniqueKeysWithValues: assets.map { ($0.localIdentifier, photoLibrary.originalFilename(for: $0)) }),
+            filenames: filenames,
             thumbnails: await ThumbnailLoader.deletionThumbnails(for: assets, targetSize: CGSize(width: 200, height: 200))
         )
     }

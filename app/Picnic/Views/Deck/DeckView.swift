@@ -703,11 +703,18 @@ struct DeckView: View {
                     HangRecorder.shared.mark("deck.xTapped")
                     Task { await exitDeck() }
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 23, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
-                        .background(Circle().fill(Color(white: 0.15)))
+                    Group {
+                        if viewModel.isCommitting {
+                            ProgressView().tint(.white)
+                                .accessibilityIdentifier("deck.commitSpinner")
+                        } else {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 23, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(Color(white: 0.15)))
                 }
                 .disabled(viewModel.isCommitting)
                 .accessibilityIdentifier("deck.commit")
