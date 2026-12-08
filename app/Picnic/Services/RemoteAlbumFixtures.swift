@@ -29,6 +29,11 @@ enum RemoteAlbumFixtures {
     static let holdLoad = ProcessInfo.processInfo.arguments.contains("--hold-remote-video-load")
     static let holdLoadSeconds: Double = 5
 
+    /// `--hold-remote-fetch-after-first`: every listing fetch after the first
+    /// hangs (a 1-bar connection). The first one still answers, so the deck's
+    /// saved listing exists and the second open must show it without waiting.
+    static let holdFetchAfterFirst = ProcessInfo.processInfo.arguments.contains("--hold-remote-fetch-after-first")
+
     /// Fixture video: 40 frames at 10 fps (4 s). Every frame is one saturated
     /// color whose hue sweeps green to magenta across the clip, so two
     /// screenshots a second apart differ in plain pixel color, and the video
@@ -203,7 +208,11 @@ final class FixtureRemoteAlbumClient: RemoteAlbumClient {
         return RemoteAlbumCounts(total: total, keep: keep, skip: skip, undecided: total - keep - skip, downloaded: 0)
     }
 
+    private var fetchCount = 0
+
     func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot {
+        fetchCount += 1
+        if RemoteAlbumFixtures.holdFetchAfterFirst && fetchCount > 1 { try await Task.sleep(nanoseconds: 300_000_000_000) }
         var videoURL: URL?
         if RemoteAlbumFixtures.videoFirst { videoURL = try await RemoteAlbumFixtures.fixtureVideoURL() }
         return RemoteAlbumSnapshot(counts: counts(), items: items(videoURL: videoURL))

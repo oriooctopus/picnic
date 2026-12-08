@@ -365,48 +365,70 @@ final class DeckViewModel: ObservableObject {
         isLoadingRemote = true
         defer { isLoadingRemote = false; HangRecorder.shared.mark("loadRemote.end") }
         do {
+            let cached = try remote.cachedSnapshot()
+            if let cached {
+                try applyRemote(cached, isCached: true, keepCurrentCard: false)
+                isLoadingRemote = false
+            }
             await flushRemotePending()
             HangRecorder.shared.mark("loadRemote.flushed")
             let (snapshot, isCached) = try await remote.load()
             HangRecorder.shared.mark("loadRemote.loaded \(snapshot.items.count) cached=\(isCached)")
-            var counts = snapshot.counts
-            if isCached {
-                var keep = 0, skip = 0
-                var seeds: [(id: String, state: SortState)] = []
-                for item in snapshot.items {
-                    let local = sortStore.state(forID: item.id)
-                    let state = local == .unsorted ? Self.sortState(item.decision) : local
-                    seeds.append((item.id, state))
-                    if state == .kept { keep += 1 } else if state == .skipped { skip += 1 }
-                }
-                // One batched write, not setState per item: see seedStates.
-                sortStore.seedStates(seeds, monthKey: monthKey)
-                counts = RemoteAlbumCounts(total: snapshot.items.count, keep: keep, skip: skip,
-                                           undecided: snapshot.items.count - keep - skip,
-                                           downloaded: snapshot.counts.downloaded)
-            } else {
-                // Server states, then still-queued swipes on top (later pairs
-                // win in seedStates). One batched write: see seedStates.
-                var seeds = snapshot.items.map { (id: $0.id, state: Self.sortState($0.decision)) }
-                let byKey = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.mediaKey, $0) })
-                for entry in try remote.pending() {
-                    guard let item = byKey[entry.mediaKey] else { continue }
-                    seeds.append((item.id, Self.sortState(entry.decision)))
-                    counts = counts.applying(entry.decision, replacing: item.decision)
-                }
-                sortStore.seedStates(seeds, monthKey: monthKey)
-            }
-            HangRecorder.shared.mark("loadRemote.seeded")
-            remoteCounts = counts
-            remoteTrimOverrides = [:]
-            // orderedItems' didSet runs refresh(), which rebuilds visibleItems
-            // (honoring hideSorted); the index below is into THAT list.
-            let items = snapshot.items.map(DeckItem.remote)
-            orderedItems = newestFirst ? items.reversed() : items
-            currentIndex = visibleItems.firstIndex { sortStore.state(forID: $0.id) == .unsorted } ?? 0
+            // Unreachable: load() handed back the same saved listing we are
+            // already showing, so re-applying would only reset the user's card.
+            if isCached && cached != nil { return }
+            try applyRemote(snapshot, isCached: isCached, keepCurrentCard: cached != nil)
         } catch {
             remoteError = "\(error)"
         }
+    }
+
+    /// Makes `snapshot` the deck. The server is the source of truth: every
+    /// item's SortStore entry is OVERWRITTEN from the server's decision
+    /// (including back to .unsorted), so a stale local cache (e.g. the album
+    /// was reset server-side) can never hide an undecided item. A saved
+    /// (`isCached`) listing is the exception, see `loadRemote`.
+    /// `keepCurrentCard`: stay on the card being viewed if the listing still
+    /// has it, instead of jumping to the first undecided one.
+    private func applyRemote(_ snapshot: RemoteAlbumSnapshot, isCached: Bool, keepCurrentCard: Bool) throws {
+        guard let remote else { return }
+        let viewing = keepCurrentCard ? currentItem?.id : nil
+        var counts = snapshot.counts
+        if isCached {
+            var keep = 0, skip = 0
+            var seeds: [(id: String, state: SortState)] = []
+            for item in snapshot.items {
+                let local = sortStore.state(forID: item.id)
+                let state = local == .unsorted ? Self.sortState(item.decision) : local
+                seeds.append((item.id, state))
+                if state == .kept { keep += 1 } else if state == .skipped { skip += 1 }
+            }
+            // One batched write, not setState per item: see seedStates.
+            sortStore.seedStates(seeds, monthKey: monthKey)
+            counts = RemoteAlbumCounts(total: snapshot.items.count, keep: keep, skip: skip,
+                                       undecided: snapshot.items.count - keep - skip,
+                                       downloaded: snapshot.counts.downloaded)
+        } else {
+            // Server states, then still-queued swipes on top (later pairs
+            // win in seedStates). One batched write: see seedStates.
+            var seeds = snapshot.items.map { (id: $0.id, state: Self.sortState($0.decision)) }
+            let byKey = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.mediaKey, $0) })
+            for entry in try remote.pending() {
+                guard let item = byKey[entry.mediaKey] else { continue }
+                seeds.append((item.id, Self.sortState(entry.decision)))
+                counts = counts.applying(entry.decision, replacing: item.decision)
+            }
+            sortStore.seedStates(seeds, monthKey: monthKey)
+        }
+        HangRecorder.shared.mark("loadRemote.seeded")
+        remoteCounts = counts
+        remoteTrimOverrides = [:]
+        // orderedItems' didSet runs refresh(), which rebuilds visibleItems
+        // (honoring hideSorted); the index below is into THAT list.
+        let items = snapshot.items.map(DeckItem.remote)
+        orderedItems = newestFirst ? items.reversed() : items
+        currentIndex = viewing.flatMap { id in visibleItems.firstIndex { $0.id == id } }
+            ?? visibleItems.firstIndex { sortStore.state(forID: $0.id) == .unsorted } ?? 0
     }
 
     private static func remoteDecision(_ state: SortState) -> RemoteDecision? {

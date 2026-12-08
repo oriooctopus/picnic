@@ -3811,6 +3811,25 @@ final class WalkthroughUITests: XCTestCase {
         capture("95-remote-deck-offline-unsent")
     }
 
+    /// Slow connection (every fetch after the first hangs): reopening the
+    /// remote deck must show the saved listing's card and counter at once,
+    /// with no loading spinner, instead of waiting out the fetch.
+    func testRemoteAlbumDeckShowsSavedListingWhileFetchHangs() throws {
+        relaunch(withExtraArguments: ["--seed-remote-album", "--reset-sort-state", "--hold-remote-fetch-after-first"])
+        _ = openRemoteAlbumDeckFromUtilities()  // first fetch answers and saves the listing
+        app.buttons["deck.commit"].tap()
+        let row = app.descendants(matching: .any)["utilities.remoteAlbum"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let deckCard = app.descendants(matching: .any)["deck.card"].firstMatch
+        XCTAssertTrue(deckCard.waitForExistence(timeout: 5), "saved listing must show a card while the fetch hangs")
+        let counter = app.descendants(matching: .any)["deck.remoteCounter"].firstMatch
+        XCTAssertTrue(counter.waitForExistence(timeout: 5))
+        XCTAssertEqual(counter.label, "0 kept · 12 left")
+        XCTAssertFalse(app.descendants(matching: .any)["deck.remoteLoading"].exists, "no spinner behind a saved listing")
+        capture("96-remote-deck-cached-while-fetch-hangs")
+    }
+
     /// Swipe in the remote deck, kill the app, cold-launch WITHOUT
     /// --skip-auto-open-deck: the app must reopen the remote deck (banner
     /// showing), not a local month.

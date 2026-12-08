@@ -22,6 +22,10 @@ final class RemoteAlbumDeckTests: XCTestCase {
         /// POSTs fail as unreachable once this many have succeeded (0 = all
         /// POSTs fail while the listing GET still works).
         var postsUnreachableAfter: Int?
+        /// fetchAlbum waits while true: a slow connection.
+        var holdFetch = false
+        /// Server-side decisions by item index, on top of k0 being kept.
+        var serverDecisions: [Int: RemoteDecision] = [:]
         let albumId = RemoteAlbumService.oliverAlbumId
 
         struct Boom: Error, CustomStringConvertible { var description: String { "boom" } }
@@ -35,9 +39,11 @@ final class RemoteAlbumDeckTests: XCTestCase {
         }
 
         func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot {
+            while holdFetch { try await Task.sleep(nanoseconds: 10_000_000) }
             if unreachable { throw URLError(.notConnectedToInternet) }
             // k0 is already kept on the "server": the deck must open on k1.
-            let items = [item(0, decision: .keep), item(1), item(2), item(3)]
+            let items = [item(0, decision: .keep), item(1, decision: serverDecisions[1]),
+                         item(2, decision: serverDecisions[2]), item(3, decision: serverDecisions[3])]
             return RemoteAlbumSnapshot(
                 counts: RemoteAlbumCounts(total: 4, keep: 1, skip: 0, undecided: 3, downloaded: 0),
                 items: items
@@ -207,6 +213,30 @@ final class RemoteAlbumDeckTests: XCTestCase {
         XCTAssertEqual(rig.store.state(forID: "gphotos:oliver-album:k1"), .unsorted)
         XCTAssertEqual(rig.viewModel.remoteCounts?.keep, 1, "counter must drop the refused keep")
         XCTAssertEqual(rig.viewModel.currentItem?.id, "gphotos:oliver-album:k1")
+    }
+
+    /// Weak connection: with a saved listing the deck must show it at once
+    /// (cards, no spinner) while the fetch is still in flight, then apply the
+    /// server's answer without moving the user off the card they swiped to.
+    func testSavedListingShowsImmediatelyWhileFetchIsSlow() async throws {
+        let rig = try await makeRig()
+        rig.client.holdFetch = true
+        rig.client.serverDecisions = [2: .skip]
+        let reopened = rig.reopen()
+        reopened.isOffline = { false }
+
+        let load = Task { await reopened.loadRemote() }
+        await eventually("saved listing shown") { !reopened.visibleItems.isEmpty && !reopened.isLoadingRemote }
+        XCTAssertEqual(reopened.visibleItems.count, 4, "the saved listing must drive the deck before the fetch answers")
+        reopened.currentIndex = 3  // user swipes ahead while the fetch is pending
+        XCTAssertEqual(rig.store.state(forID: "gphotos:oliver-album:k2"), .unsorted)
+
+        rig.client.holdFetch = false
+        await load.value
+
+        XCTAssertEqual(rig.store.state(forID: "gphotos:oliver-album:k2"), .skipped, "the server's listing must replace the saved one")
+        XCTAssertEqual(reopened.currentItem?.id, "gphotos:oliver-album:k3", "the fetch must not move the user off their card")
+        XCTAssertNil(reopened.remoteError)
     }
 
     func testOfflineFirstOpenWithNoSavedListingShowsError() async throws {

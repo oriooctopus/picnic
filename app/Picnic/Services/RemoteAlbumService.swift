@@ -302,10 +302,15 @@ struct RemoteAlbumService {
             try write(snapshot, to: listingFile)
             return (snapshot, false)
         } catch where isUnreachable(error) {
-            guard FileManager.default.fileExists(atPath: listingFile.path) else { throw error }
-            let data = try Data(contentsOf: listingFile)
-            return (try JSONDecoder().decode(RemoteAlbumSnapshot.self, from: data), true)
+            guard let cached = try cachedSnapshot() else { throw error }
+            return (cached, true)
         }
+    }
+
+    /// The saved listing without touching the network, nil when none was saved.
+    func cachedSnapshot() throws -> RemoteAlbumSnapshot? {
+        guard FileManager.default.fileExists(atPath: listingFile.path) else { return nil }
+        return try JSONDecoder().decode(RemoteAlbumSnapshot.self, from: Data(contentsOf: listingFile))
     }
 
     /// Decisions waiting to be sent, oldest first. Throws on an unreadable
