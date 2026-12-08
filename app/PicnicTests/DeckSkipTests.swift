@@ -30,8 +30,15 @@ final class DeckSkipTests: XCTestCase {
         func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {}
     }
 
-    override func setUp() { UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey) }
-    override func tearDown() { UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey) }
+    // loaded-only defaults ON and hides every card the probe hasn't confirmed: off here.
+    override func setUp() {
+        UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
+        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+    }
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey)
+    }
 
     func testSkipAdvancesAndLeavesTheCardUnsorted() async throws {
         let container = try TestSupport.inMemoryContainer()

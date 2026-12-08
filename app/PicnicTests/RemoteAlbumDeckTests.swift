@@ -10,6 +10,12 @@ import SwiftData
 /// the user only meant to skip. Each assertion message names what it guards.
 @MainActor
 final class RemoteAlbumDeckTests: XCTestCase {
+    /// loaded-only defaults ON and hides every card until the availability
+    /// probe confirms its media is on the phone, which no test here arranges:
+    /// off, so these tests see the listing the view model applied.
+    override func setUp() { UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey) }
+    override func tearDown() { UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey) }
+
     /// Records every call so a test can assert exactly what reached the
     /// "server", and can be told to fail the next POST.
     final class FakeClient: RemoteAlbumClient {
