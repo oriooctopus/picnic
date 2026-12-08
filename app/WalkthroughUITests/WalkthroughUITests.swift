@@ -572,6 +572,31 @@ final class WalkthroughUITests: XCTestCase {
         capture("19-deck-exit-nothing-pending")
     }
 
+    /// With a photo pending, the X shows a spinner while the commit gathers
+    /// and iOS's delete prompt is up, so a tap always changes the screen.
+    /// Declines the prompt: the photo stays pending and the deck closes.
+    func test12bDeckExitWithPendingShowsSpinner() throws {
+        let deckCard = openMayDeck()
+        deckCard.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+            .press(forDuration: 0.1,
+                   thenDragTo: deckCard.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)),
+                   withVelocity: .default,
+                   thenHoldForDuration: 0.1)
+        XCTAssertTrue(app.staticTexts["deck.pendingCount"].waitForExistence(timeout: 5))
+
+        app.buttons["deck.commit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["deck.commitSpinner"].waitForExistence(timeout: 2),
+                      "X with a photo pending must show a spinner while it commits")
+        let alert = firstSystemAlert(timeout: 20)
+        capture("19b-deck-exit-pending-spinner", delay: 0)
+        if let alert {
+            let decline = alert.buttons["Don’t Allow"].exists ? alert.buttons["Don’t Allow"] : alert.buttons.element(boundBy: 0)
+            decline.tap()
+        }
+        XCTAssertTrue(app.staticTexts["My life"].waitForExistence(timeout: 10),
+                      "Declining the delete prompt should still leave the deck")
+    }
+
     /// Compare's swipe-down exit is scoped to its header, so the drag has to
     /// start there — a drag on the card is the photo carousel's own gesture.
     func test13CompareSwipeDownToExit() throws {
