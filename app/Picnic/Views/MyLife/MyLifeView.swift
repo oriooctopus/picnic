@@ -53,35 +53,43 @@ struct MyLifeView: View {
         }
     }
 
-    /// Offline mode only: unsorted downloaded count per visible month key.
-    /// nil when offline mode is off (every month shows, with its usual count).
-    private var offlineCounts: [String: Int]? {
-        guard offlineOnly else { return nil }
-        let sortStore = appState.sortStore
-        return OfflineMode.readyCounts(
-            months: appState.monthBuckets.map { (key: $0.key, ids: $0.assets.map(\.localIdentifier)) },
-            isMonthSorted: { sortStore.isMonthManuallySorted($0) },
-            isUnsorted: { sortStore.state(forID: $0) == .unsorted },
-            isDownloaded: { downloaded[$0] != nil || onDevice.contains($0) }
-        )
+    /// Offline mode's view of the library: unsorted downloaded count per
+    /// month key (`counts`, nil when offline mode is off, so every month shows
+    /// with its usual count) and the ids behind those counts (for the storage
+    /// line).
+    private struct OfflineSnapshot {
+        let counts: [String: Int]?
+        let readyIDs: [String]
     }
 
-    /// Offline mode only: ids behind `offlineCounts`, for the storage line.
-    private var offlineReadyIDs: [String] {
-        guard offlineOnly else { return [] }
+    /// Builds the snapshot by walking every photo in the library (bridging
+    /// each PHAsset's localIdentifier), so it is costly: body computes it
+    /// ONCE per pass and hands it down. It used to be a computed property
+    /// read inside the month ForEach, which re-walked the whole library once
+    /// per month card on every body pass; with the grid re-rendering behind
+    /// the deck on each swipe, that was the ~150 ms freeze the launch hang
+    /// log showed between myLife.body and the next monthCard.body (Dec 2026).
+    private func makeOfflineSnapshot() -> OfflineSnapshot {
+        guard offlineOnly else { return OfflineSnapshot(counts: nil, readyIDs: []) }
+        // One per body pass in the hang log; more means a per-card read crept back.
+        HangRecorder.shared.mark("myLife.offlineSnapshot")
         let sortStore = appState.sortStore
-        return OfflineMode.readyIDs(
-            months: appState.monthBuckets.map { (key: $0.key, ids: $0.assets.map(\.localIdentifier)) },
-            isMonthSorted: { sortStore.isMonthManuallySorted($0) },
-            isUnsorted: { sortStore.state(forID: $0) == .unsorted },
-            isDownloaded: { downloaded[$0] != nil || onDevice.contains($0) }
+        let months = appState.monthBuckets.map { (key: $0.key, ids: $0.assets.map(\.localIdentifier)) }
+        let isMonthSorted: (String) -> Bool = { sortStore.isMonthManuallySorted($0) }
+        let isUnsorted: (String) -> Bool = { sortStore.state(forID: $0) == .unsorted }
+        let isDownloaded: (String) -> Bool = { downloaded[$0] != nil || onDevice.contains($0) }
+        return OfflineSnapshot(
+            counts: OfflineMode.readyCounts(months: months, isMonthSorted: isMonthSorted,
+                                            isUnsorted: isUnsorted, isDownloaded: isDownloaded),
+            readyIDs: OfflineMode.readyIDs(months: months, isMonthSorted: isMonthSorted,
+                                           isUnsorted: isUnsorted, isDownloaded: isDownloaded)
         )
     }
 
     private func updateStorage() {
         guard offlineOnly else { return }
         HangRecorder.shared.mark("myLife.updateStorage")
-        storageMeter.update(ids: offlineReadyIDs)
+        storageMeter.update(ids: makeOfflineSnapshot().readyIDs)
         HangRecorder.shared.mark("myLife.updateStorage.end")
     }
 
@@ -92,8 +100,7 @@ struct MyLifeView: View {
     /// sweep probes photos never checked before it reads
     /// `152 ready · checking gallery 40%` with a thin bar under it; the quiet
     /// re-verify of stored photos afterwards is not shown.
-    private var offlineStorageLine: some View {
-        let count = offlineReadyIDs.count
+    private func offlineStorageLine(count: Int) -> some View {
         let sweeping = sweepProgress.flatMap { $0.total > 0 ? $0 : nil }
         let checking = showsChecking && count == 0 && sweeping == nil
         let countText = "\(count) photo\(count == 1 ? "" : "s")"
@@ -133,13 +140,13 @@ struct MyLifeView: View {
         .accessibilityIdentifier("myLife.offlineStorage")
     }
 
-    private var visibleBuckets: [MonthBucket] {
-        guard let counts = offlineCounts else { return appState.monthBuckets }
+    private func visibleBuckets(_ counts: [String: Int]?) -> [MonthBucket] {
+        guard let counts else { return appState.monthBuckets }
         return appState.monthBuckets.filter { counts[$0.key] != nil }
     }
 
-    private var groupedByYear: [YearGroup] {
-        let grouped = Dictionary(grouping: visibleBuckets, by: \.year)
+    private func groupedByYear(_ visible: [MonthBucket]) -> [YearGroup] {
+        let grouped = Dictionary(grouping: visible, by: \.year)
         // Descending: most recent year/month first, oldest at the bottom.
         // Deliberately the OPPOSITE of the reference app (which runs
         // oldest-first) — an explicit, one-off product decision to diverge
@@ -151,6 +158,9 @@ struct MyLifeView: View {
 
     var body: some View {
         let _ = HangRecorder.shared.mark("myLife.body")
+        // Computed once here, never per month card: see makeOfflineSnapshot.
+        let offline = makeOfflineSnapshot()
+        let visible = visibleBuckets(offline.counts)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
@@ -165,7 +175,7 @@ struct MyLifeView: View {
                         .onAppear { showScrollTop = false }
                         .onDisappear { showScrollTop = true }
 
-                    if offlineOnly { offlineStorageLine }
+                    if offlineOnly { offlineStorageLine(count: offline.readyIDs.count) }
 
                     // An empty grid has two very different causes and the
                     // user can act on only one of them, so say which it is
@@ -176,7 +186,7 @@ struct MyLifeView: View {
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.horizontal)
                             .accessibilityIdentifier("myLife.emptyReason")
-                    } else if offlineOnly && visibleBuckets.isEmpty {
+                    } else if offlineOnly && visible.isEmpty {
                         HStack(spacing: 8) {
                             if isScanning { ProgressView().tint(.white) }
                             Text(isScanning ? "Checking" : "Nothing downloaded")
@@ -188,7 +198,7 @@ struct MyLifeView: View {
                         .accessibilityIdentifier(isScanning ? "myLife.offlineChecking" : "myLife.offlineEmpty")
                     }
 
-                    ForEach(groupedByYear) { entry in
+                    ForEach(groupedByYear(visible)) { entry in
                         Text(String(entry.year))
                             .font(.title2.bold())
                             .foregroundStyle(.white)
@@ -198,7 +208,7 @@ struct MyLifeView: View {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                             ForEach(entry.months) { month in
                                 MonthCardView(sortStore: appState.sortStore, downloader: appState.offlineDownloader, scans: appState.reconcileScans, month: month,
-                                              offlineCount: offlineCounts?[month.key])
+                                              offlineCount: offline.counts?[month.key])
                                     .environmentObject(appState)
                                     .onTapGesture { selectedMonth = month }
                                     .transition(.opacity)
@@ -212,7 +222,7 @@ struct MyLifeView: View {
                 // Months the sweep adds fade in instead of popping (the cards
                 // carry `.transition(.opacity)`); keyed on the visible month
                 // ids so count-only updates stay unanimated.
-                .animation(.easeIn(duration: 0.3), value: visibleBuckets.map(\.id))
+                .animation(.easeIn(duration: 0.3), value: visible.map(\.id))
             }
             // Keep the top row clear of the status bar and the bottom row
             // clear of the floating tab-bar pill (defect A) without
@@ -239,7 +249,7 @@ struct MyLifeView: View {
             .onReceive(appState.offlineScanner.$progress) { sweepProgress = $0 }
             .onAppear { updateOfflineScan() }
             .onChange(of: offlineOnly) { _, _ in updateOfflineScan(); updateStorage() }
-            .onChange(of: offlineReadyIDs.count) { _, _ in updateStorage() }
+            .onChange(of: offline.readyIDs.count) { _, _ in updateStorage() }
             .onChange(of: isScanning) { _, _ in updateStorage() }
             .onChange(of: appState.monthBuckets.map(\.id)) { _, _ in updateOfflineScan() }
         }
@@ -263,7 +273,7 @@ struct MyLifeView: View {
                 sortStore: appState.sortStore,
                 photoLibrary: appState.photoLibrary,
                 mirrorQueue: appState.mirrorQueue,
-                // The same set offlineCounts is built from: a month the grid
+                // The same set the offline snapshot is built from: a month the grid
                 // shows in offline mode opens with those photos already there.
                 knownOnDevice: onDevice.union(downloaded.keys)
             ))
