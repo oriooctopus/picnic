@@ -65,5 +65,8 @@ final class DemoShotsUITests: XCTestCase {
                    withVelocity: .default, thenHoldForDuration: 0.1)
         XCTAssertTrue(app.staticTexts["My life"].waitForExistence(timeout: 15))
         shot("02-my-life-grid", delay: 3)
+        // The oldest month is seeded last, so its card means seeding finished.
+        XCTAssertTrue(scrollTo(any("monthCard.2024-01")), "oldest month seeded")
+        shot("03-my-life-oldest", delay: 2)
     }
 }

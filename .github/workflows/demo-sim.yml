@@ -108,30 +108,14 @@ jobs:
           name: picnic-sim-app
           path: dist/Picnic-sim.zip
 
-      # Fresh simulator: grant photos, launch with no arguments and time the
-      # seeding from the app's own log.
-      - name: Install, grant photos, time seeding
-        run: |
-          set -eo pipefail
-          mkdir -p shots
-          xcrun simctl install "$SIM_UDID" "$APP_PATH"
-          xcrun simctl privacy "$SIM_UDID" grant photos "$BUNDLE_ID"
-          xcrun simctl launch --stdout="$GITHUB_WORKSPACE/seed-log.txt" --stderr="$GITHUB_WORKSPACE/seed-log.txt" "$SIM_UDID" "$BUNDLE_ID"
-          sleep 6
-          xcrun simctl io "$SIM_UDID" screenshot "$GITHUB_WORKSPACE/shots/00-launch-6s.png"
-          for i in $(seq 1 60); do
-            grep -q "all done" "$GITHUB_WORKSPACE/seed-log.txt" && break
-            sleep 3
-          done
-          cat "$GITHUB_WORKSPACE/seed-log.txt"
-          grep -q "all done" "$GITHUB_WORKSPACE/seed-log.txt"
-          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID"
-
       - name: Run walkthrough
         env:
           TEST_RUNNER_DEMO_SHOT_DIR: ${{ github.workspace }}/shots
         run: |
           set -eo pipefail
+          mkdir -p shots
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+          xcrun simctl privacy "$SIM_UDID" grant photos "$BUNDLE_ID"
           cd app
           xcodebuild test-without-building \
             -project Picnic.xcodeproj \
@@ -141,6 +125,12 @@ jobs:
             -configuration Release \
             -only-testing:DemoShotsUITests \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../test-log.txt | tail -60
+
+      - name: Seed timings
+        if: always()
+        run: |
+          xcrun simctl spawn "$SIM_UDID" log show --style compact --last 30m --predicate 'eventMessage CONTAINS "DemoSeed"' > "$GITHUB_WORKSPACE/seed-log.txt" || true
+          cat "$GITHUB_WORKSPACE/seed-log.txt"
 
       - name: Crash logs
         if: always()

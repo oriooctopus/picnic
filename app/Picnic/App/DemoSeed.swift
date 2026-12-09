@@ -34,13 +34,13 @@ enum DemoSeed {
         guard !bases.isEmpty else { throw DemoSeedError.noBundledPhotos }
         let items = buildItems(baseCount: bases.count).sorted { $0.date > $1.date }
         if PHAsset.fetchAssets(with: nil).count > 0 {
-            print("DemoSeed: already seeded")
+            NSLog("%@", "DemoSeed: already seeded")
             return
         }
         let clock = ContinuousClock()
         let start = clock.now
         func elapsed() -> String { "\(start.duration(to: clock.now))" }
-        print("DemoSeed: seeding \(items.count) assets from \(bases.count) base photos")
+        NSLog("%@", "DemoSeed: seeding \(items.count) assets from \(bases.count) base photos")
         var chunks: [[Item]] = []
         var i = 0
         while i < items.count {
@@ -70,9 +70,9 @@ enum DemoSeed {
                 }
             }
             await onBatch()
-            if index == 0 { print("DemoSeed: first batch done at \(elapsed())") }
+            if index == 0 { NSLog("%@", "DemoSeed: first batch done at \(elapsed())") }
         }
-        print("DemoSeed: all done at \(elapsed()), library holds \(PHAsset.fetchAssets(with: nil).count) assets")
+        NSLog("%@", "DemoSeed: all done at \(elapsed()), library holds \(PHAsset.fetchAssets(with: nil).count) assets")
     }
 
     // MARK: Plan

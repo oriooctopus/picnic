@@ -251,7 +251,7 @@ final class AppState: ObservableObject {
                 self?.isSeeding = false
             }
         } catch {
-            print("DemoSeed: seeding failed: \(error)")
+            NSLog("%@", "DemoSeed: seeding failed: \(error)")
         }
         refreshMonths()
         isSeeding = false
