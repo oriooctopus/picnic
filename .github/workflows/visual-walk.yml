@@ -412,6 +412,23 @@ jobs:
           python3 -m pip install --quiet --break-system-packages pillow
           python3 .github/scripts/check_filmstrip_current_cell_recentered.py "$BEFORE" "$AFTER"
 
+      # Cold-open regression: with --simulate-undownloaded-images the filmstrip
+      # cells must still show photos (local-only thumbnail), not flat gray.
+      - name: Check filmstrip cells are not flat gray when network loads never return (pixel measurement)
+        if: always()
+        run: |
+          SHOT="screenshots/62-filmstrip-undownloaded-cold.png"
+          if [ ! -f "$SHOT" ]; then
+            echo "No $SHOT (likely an only_testing run that excluded testFilmstripShowsLocalThumbnailsWhenNetworkLoadsNeverReturn) — skipping."
+            if [ -z "${{ github.event.inputs.only_testing }}" ]; then
+              echo "::error::full-suite run, but the screenshot this check needs was never produced"
+              exit 1
+            fi
+            exit 0
+          fi
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 .github/scripts/check_filmstrip_content.py "$SHOT"
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4

@@ -828,6 +828,20 @@ final class WalkthroughUITests: XCTestCase {
         capture("24-deck-filmstrip-mixed-aspect")
     }
 
+    /// Cold-open regression: the filmstrip's `ThumbnailLoader.thumbnail` waits
+    /// behind iCloud downloads, so every cell stayed flat gray. With
+    /// --simulate-undownloaded-images that call returns nil (but
+    /// `localThumbnail` does not), so the cells must still show the seeded
+    /// photos from the local-only request. Asserted on pixels in CI by
+    /// check_filmstrip_content.py against "62-filmstrip-undownloaded-cold".
+    func testFilmstripShowsLocalThumbnailsWhenNetworkLoadsNeverReturn() throws {
+        relaunch(withExtraArguments: ["--simulate-undownloaded-images"])
+        openMayDeck()
+        let thumb1 = app.descendants(matching: .any)["filmstrip.thumb.1"].firstMatch
+        XCTAssertTrue(thumb1.waitForExistence(timeout: 10), "Filmstrip cells should exist")
+        capture("62-filmstrip-undownloaded-cold", delay: 4.0)
+    }
+
     /// Regression for a real bug: pendingDeleteIDs (the deck's in-memory
     /// swipe-left cue) was never reseeded from the persisted
     /// .markedForDelete SortStore state on relaunch, so a swipe-left
