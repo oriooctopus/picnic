@@ -14,7 +14,7 @@ struct ComparePhotoCardView: View {
     /// Reports what displayed, so the confirm can refuse to delete unseen photos.
     let onImageQuality: (DeckCardImagePolicy.Quality) -> Void
 
-    @State private var image: UIImage?
+    @State private var load = CompareCardImageLoad()
 
     private var dateString: String {
         guard let date = asset.creationDate else { return "" }
@@ -32,7 +32,7 @@ struct ComparePhotoCardView: View {
         VStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 24).fill(Color(white: 0.08))
-                if let image {
+                if let image = load.image {
                     // .fit, not .fill, to match the deck card
                     // (PicnicSwipeCard.imageView.contentMode = .scaleAspectFit):
                     // .fill cropped every photo whose aspect ratio differed
@@ -42,6 +42,12 @@ struct ComparePhotoCardView: View {
                     Image(uiImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                }
+                // Same signal as the deck's "Downloading" state: a low-res
+                // stand-in is up and the full image is still on its way, so
+                // the blur reads as loading rather than as the photo itself.
+                if load.state.showsDownloading || load.state.quality == .loading {
+                    ProgressView().tint(.white).accessibilityIdentifier("compare.loading")
                 }
             }
             // .frame BEFORE .clipShape, on the ZStack itself: an unframed
@@ -97,12 +103,60 @@ struct ComparePhotoCardView: View {
             .font(.system(size: 20))
         }
         .task {
-            var quality = DeckCardImagePolicy.Quality.loading
-            for await update in ThumbnailLoader.imageUpdates(for: asset, targetSize: ThumbnailLoader.screenPixelSize) {
-                if let img = update.image { image = img }
-                quality = DeckCardImagePolicy.next(after: quality, hasImage: update.image != nil, isDegraded: update.isDegraded)
-                onImageQuality(quality)
+            let id = asset.localIdentifier
+            load.begin(warmCopy: WarmThumbCache.image(for: id))
+            onImageQuality(load.state.quality)
+            for await update in ThumbnailLoader.imageUpdates(
+                for: asset, targetSize: ThumbnailLoader.screenPixelSize,
+                networkAllowed: !load.state.hasScreenCopy
+            ) {
+                load.apply(update)
+                onImageQuality(load.state.quality)
             }
         }
+    }
+}
+
+/// What one Compare page shows while its photo loads, as a pure fold so it is
+/// testable without PhotoKit. Mirrors the deck card's load (DeckView's photo
+/// branch): start from the screen-width WarmThumbCache copy when there is one,
+/// then let PhotoKit's callbacks upgrade it, never downgrade it.
+///
+/// Before this, Compare went straight to PhotoKit's opportunistic request and
+/// showed whatever its first degraded callback was, a ~60px-wide stand-in for
+/// an iCloud-only photo, stretched to full screen. On cellular the full
+/// download for a whole burst was slow or never finished, so every page stayed
+/// pixelated while the same photos looked sharp in the deck (phone, 2026-12-11).
+struct CompareCardImageLoad {
+    private(set) var image: UIImage?
+    private(set) var state = DeckCardImageState()
+
+    /// A warm copy is the loaded card (see DeckCardImageState.hasScreenCopy):
+    /// the caller then asks PhotoKit for local data only, which can still
+    /// swap in a local original but never starts an iCloud download.
+    mutating func begin(warmCopy: UIImage?) {
+        if let warmCopy {
+            image = warmCopy
+            state.beginWithScreenCopy()
+        } else {
+            image = nil
+            state.begin(prefetched: false)
+        }
+    }
+
+    /// Load-bearing guard: a degraded callback must not replace a sharper
+    /// picture already on screen (DeckCardImagePolicy.replacesShown), or the
+    /// warm copy would be overwritten by PhotoKit's tiny stand-in.
+    mutating func apply(_ update: DeckImageUpdate) {
+        if let new = update.image, DeckCardImagePolicy.replacesShown(
+            newPixels: Self.pixels(new), shownPixels: image.map(Self.pixels) ?? 0, isDegraded: update.isDegraded
+        ) {
+            image = new
+        }
+        state.apply(update)
+    }
+
+    private static func pixels(_ image: UIImage) -> CGFloat {
+        image.size.width * image.scale * image.size.height * image.scale
     }
 }
