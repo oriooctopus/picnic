@@ -100,6 +100,7 @@ OPTIONAL = [
     "download-setup", "download-progress", "mylife-downloaded", "download-month-sheet", "download-grid-limited", "99-final-test57OfflineDownloadFlow",
     "54-mylife-header", "54-utilities-header", "99-final-test54HeadersHaveNoStreakOrGift",
     "60-pinch-before", "60-pinch-after", "99-final-test60DeckPinchZoomsPhoto",
+    "62-filmstrip-undownloaded-cold", "99-final-testFilmstripShowsLocalThumbnailsWhenNetworkLoadsNeverReturn",
 ]
 
 EXPECTED = REQUIRED + OPTIONAL
