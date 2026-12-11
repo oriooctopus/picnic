@@ -427,7 +427,7 @@ jobs:
             exit 0
           fi
           python3 -m pip install --quiet --break-system-packages pillow
-          python3 .github/scripts/check_filmstrip_content.py "$SHOT"
+          python3 .github/scripts/check_filmstrip_cells_not_flat.py "$SHOT"
 
       - name: Upload screenshots
         if: always()

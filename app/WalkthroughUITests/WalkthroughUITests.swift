@@ -833,7 +833,7 @@ final class WalkthroughUITests: XCTestCase {
     /// --simulate-undownloaded-images that call returns nil (but
     /// `localThumbnail` does not), so the cells must still show the seeded
     /// photos from the local-only request. Asserted on pixels in CI by
-    /// check_filmstrip_content.py against "62-filmstrip-undownloaded-cold".
+    /// check_filmstrip_cells_not_flat.py against "62-filmstrip-undownloaded-cold".
     func testFilmstripShowsLocalThumbnailsWhenNetworkLoadsNeverReturn() throws {
         relaunch(withExtraArguments: ["--simulate-undownloaded-images"])
         openMayDeck()
