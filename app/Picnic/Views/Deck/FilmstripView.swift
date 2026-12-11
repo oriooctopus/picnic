@@ -230,21 +230,9 @@ private struct FilmstripThumbnail: View {
             if image == nil {
                 switch item {
                 case .local(let asset):
-                    // Local cached thumbnail first, then the network-allowed
-                    // one. `thumbnail` is highQualityFormat: one callback, only
-                    // after any iCloud fetch. On a cold app open that request
-                    // queues behind DeckPrefetcher's iCloud downloads and the
-                    // month warm-up, so with it alone every cell stayed gray
-                    // for a long time (owner's report, Dec 2026). PhotoKit
-                    // keeps a small local thumbnail for every asset, so the
-                    // local-only request answers at once.
-                    let size = CGSize(width: 72, height: 72)
-                    if let local = await ThumbnailLoader.localThumbnail(for: asset, targetSize: size) {
-                        image = local
-                    }
-                    if let full = await ThumbnailLoader.thumbnail(for: asset, targetSize: size) {
-                        image = full
-                    }
+                    image = await ThumbnailLoader.thumbnail(
+                        for: asset, targetSize: CGSize(width: 72, height: 72)
+                    )
                 case .remote(let remote):
                     // Retries until it loads: one failed fetch (a timeout on
                     // a weak connection) used to leave the cell gray for good.
