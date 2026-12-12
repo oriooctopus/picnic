@@ -27,6 +27,13 @@ struct FilmstripView: View {
         )
     }
 
+    /// Set when the user drags the strip by hand, cleared on the next
+    /// navigation. While set, a count-only change (a remote album's
+    /// background downloads growing the loaded-only list every few seconds)
+    /// leaves the strip where the user scrolled it instead of yanking it
+    /// back to the current photo.
+    @State private var userBrowsed = false
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -74,6 +81,7 @@ struct FilmstripView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .frame(height: 36)
+            .onUserScroll { userBrowsed = true }
             .onAppear {
                 // Without this, the strip sits at its natural leading-edge
                 // scroll position (current thumbnail flush left, half cut
@@ -124,11 +132,28 @@ struct FilmstripView: View {
             .onChange(of: scrollAnchor) { oldValue, newValue in
                 guard let assetID = newValue.assetID else { return }
                 if oldValue.assetID != newValue.assetID {
+                    userBrowsed = false
                     withAnimation { proxy.scrollTo(assetID, anchor: .center) }
-                } else {
+                } else if !userBrowsed {
                     proxy.scrollTo(assetID, anchor: .center)
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// Fires when the user starts dragging this scroll view. iOS 17 has no
+    /// scroll-phase API, so there the strip keeps its old always-re-center
+    /// behavior.
+    @ViewBuilder
+    func onUserScroll(_ action: @escaping () -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, phase in
+                if phase == .interacting { action() }
+            }
+        } else {
+            self
         }
     }
 }
