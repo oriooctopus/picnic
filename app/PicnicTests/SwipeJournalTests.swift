@@ -8,12 +8,15 @@ final class SwipeJournalTests: XCTestCase {
     private var url: URL { dir.appendingPathComponent("SwipeJournal.jsonl") }
     private var uploaded: [[SwipeJournal.Event]] = []
     private var failUploads = false
+    /// A ModelContext crashes once its container is released, so tests keep every container here.
+    private var containers: [ModelContainer] = []
 
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("swipejournal-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         uploaded = []
         failUploads = false
+        containers = []
     }
 
     override func tearDownWithError() throws {
@@ -28,8 +31,11 @@ final class SwipeJournalTests: XCTestCase {
     }
 
     private func makeStore(_ container: ModelContainer, journal: SwipeJournal?) -> SortStore {
+        containers.append(container)
         SortStore(context: container.mainContext, journal: journal)
     }
+
+    private func keep(_ c: ModelContainer) -> ModelContainer { containers.append(c); return c }
 
     func testAppendSurvivesReload() {
         let journal = makeJournal()
@@ -184,7 +190,7 @@ final class SwipeJournalTests: XCTestCase {
         let journal = makeJournal()
         journal.append(itemId: "a", monthKey: "m", state: "kept")
         let runtime = JobRuntime(
-            context: ModelContext(try TestSupport.inMemoryContainer()), pathSource: FakePathSource(),
+            context: ModelContext(keep(try TestSupport.inMemoryContainer())), pathSource: FakePathSource(),
             existingAssetIDs: { _ in [] },
             fetchStatus: { throw URLError(.notConnectedToInternet) },
             swipeJournal: journal)
