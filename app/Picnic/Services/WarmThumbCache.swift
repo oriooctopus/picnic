@@ -62,6 +62,13 @@ enum WarmThumbCache {
         for id in assetIDs { try? FileManager.default.removeItem(at: url(for: id)) }
     }
 
+    /// File count and bytes, for the offline-probe diagnostic.
+    static func stats() -> (files: Int, bytes: Int) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return (files.count, files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) })
+    }
+
     /// Total bytes on disk, for the log line that shows the real cost on a phone.
     static func totalBytes() -> Int {
         let files = (try? FileManager.default.contentsOfDirectory(

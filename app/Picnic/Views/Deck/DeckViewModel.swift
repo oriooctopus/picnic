@@ -307,7 +307,7 @@ final class DeckViewModel: ObservableObject {
     func probeAvailability() async {
         HangRecorder.shared.mark("deck.probeAvailability")
         let anchor = currentItem.flatMap { item in orderedItems.firstIndex { $0.id == item.id } } ?? 0
-        await availability.probe(items: orderedItems, startIndex: anchor)
+        await availability.probe(items: orderedItems, startIndex: anchor, reportMonthKey: remote == nil ? monthKey : nil)
     }
 
     /// Unsorted, downloaded items after the current card in month order: the
