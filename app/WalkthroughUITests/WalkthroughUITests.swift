@@ -3610,6 +3610,13 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["deck.pendingCount"].exists,
                        "a remote skip must not become a pending PhotoKit delete")
         capture("72-remote-deck-after-skip")
+        // Filmstrip badges (accessibilityValue, no geometry): the kept photo
+        // shows the check, the skipped one the red X. A remote skip is
+        // .skipped, and the X used to read .markedForDelete only.
+        XCTAssertEqual(app.descendants(matching: .any)["filmstrip.thumb.0"].firstMatch.value as? String, "kept",
+                       "the kept remote photo must show the filmstrip check")
+        XCTAssertEqual(app.descendants(matching: .any)["filmstrip.thumb.1"].firstMatch.value as? String, "pending",
+                       "the skipped remote photo must show the filmstrip X")
     }
 
     // MARK: Remote album display resolution
