@@ -519,9 +519,8 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var visibleItems: [DeckItem] = []
 
     /// assetLocalIdentifier → the compare group it belongs to. Built with
-    /// visibleItems because `GroupingService.group(containing:in:)` sorts and
-    /// re-clusters the entire list on each call, which the deck was paying per
-    /// card change.
+    /// visibleItems because clustering the entire list on each lookup was a
+    /// cost the deck paid per card change.
     @Published private(set) var groupByAssetID: [String: CompareGroup] = [:]
     private var groupsKeyIDs: [String]?
 
@@ -611,18 +610,59 @@ final class DeckViewModel: ObservableObject {
             #if DEBUG
             groupsComputeCount += 1
             #endif
-            var lookup: [String: CompareGroup] = [:]
-            for group in GroupingService.groups(in: orderedItems.compactMap(\.phAsset)) {
-                for member in group.assets {
-                    lookup[member.localIdentifier] = group
-                }
-            }
-            groupByAssetID = lookup
             groupsKeyIDs = orderedIDs
+            groupsTask?.cancel()
+            let assets = orderedItems.compactMap(\.phAsset)
+            assignGroups(for: assets)
+            startFeaturePrints(for: assets)
         }
 
         reanchorCurrentIndex(toFollow: assetID)
         if let current = currentItem { lastAnchorID = current.id }
+    }
+
+    // Compare grouping follows visual similarity of adjacent photos
+    // (GroupingService). The synchronous pass above only sees feature prints
+    // already in memory, so a revisited month groups instantly; the task below
+    // computes the missing ones and regroups as they arrive.
+    private var groupsTask: Task<Void, Never>?
+    private var featurePrintsDone = 0
+    private static var reportedDistanceMonths: Set<String> = []
+
+    private func assignGroups(for assets: [PHAsset]) {
+        var lookup: [String: CompareGroup] = [:]
+        for group in GroupingService.groups(in: assets, distance: FeaturePrintStore.shared.cachedDistance) {
+            for member in group.assets {
+                lookup[member.localIdentifier] = group
+            }
+        }
+        groupByAssetID = lookup
+    }
+
+    private func startFeaturePrints(for assets: [PHAsset]) {
+        guard assets.count > 1, !GroupingService.timeOnlySeededGrouping else { return }
+        // Nearest the current card first, wrapping round, so the photos being
+        // looked at group before the far end of the month.
+        let currentID = currentItem?.id
+        let start = assets.firstIndex { $0.localIdentifier == currentID } ?? 0
+        let ordered = Array(assets[start...] + assets[..<start])
+        featurePrintsDone = 0
+        let monthKey = monthKey
+        groupsTask = Task { [weak self] in
+            await FeaturePrintStore.shared.prepare(ordered) {
+                Task { @MainActor [weak self] in self?.featurePrintFinished() }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.assignGroups(for: self.orderedItems.compactMap(\.phAsset))
+            if Self.reportedDistanceMonths.insert(monthKey).inserted {
+                CompareDistanceReport.send(monthKey: monthKey, assets: assets)
+            }
+        }
+    }
+
+    private func featurePrintFinished() {
+        featurePrintsDone += 1
+        if featurePrintsDone % 25 == 0 { assignGroups(for: orderedItems.compactMap(\.phAsset)) }
     }
 
     /// Replaces a local deck's items with a fresh PhotoKit fetch of its month
