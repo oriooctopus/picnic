@@ -24,7 +24,7 @@ button.on{background:var(--acc);color:#07101f;border-color:var(--acc)}
 #hist{width:240px;height:44px;background:#0f1218;border:1px solid var(--line);border-radius:6px;cursor:crosshair}
 #err{display:none;background:var(--diff);color:#1a0808;padding:8px 12px;font-weight:600}
 #pair{padding:12px;display:flex;flex-direction:column;align-items:center;gap:10px}
-#imgs{display:flex;gap:10px;width:100%;justify-content:center}
+#imgs{touch-action:pan-y pinch-zoom;display:flex;gap:10px;width:100%;justify-content:center}
 #imgs div{flex:1 1 0;max-width:640px;border:3px solid transparent;border-radius:10px;background:#000;display:flex;justify-content:center}
 #imgs div.same{border-color:var(--same)}#imgs div.different{border-color:var(--diff)}
 #imgs img{width:100%;height:min(62vh,640px);object-fit:contain;display:block;border-radius:6px}
@@ -279,6 +279,20 @@ window.addEventListener('keydown', (ev) => {
   const act = { ArrowLeft: () => labelPair('different'), ArrowRight: () => labelPair('same'), ArrowUp: prevPair, Backspace: prevPair, ArrowDown: skipPair }[ev.key];
   if (!act) return;
   ev.preventDefault(); act();
+});
+// Swipe on the photos in Pairs mode, same mapping as the arrow keys:
+// left = Different, right = Same, down = Back. The page is used on the phone,
+// where there are no arrow keys; a swipe there used to do nothing.
+// 50px minimum so a tap or a slight drag doesn't label.
+let swipe = null;
+$('imgs').addEventListener('touchstart', (ev) => { const t = ev.touches[0]; swipe = { x: t.clientX, y: t.clientY }; }, { passive: true });
+$('imgs').addEventListener('touchend', (ev) => {
+  if (!swipe || S.mode !== 'pair') return;
+  const t = ev.changedTouches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  swipe = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 50) return;
+  if (Math.abs(dx) > Math.abs(dy)) labelPair(dx > 0 ? 'same' : 'different');
+  else if (dy > 0) prevPair();
 });
 init().catch((e) => err(String(e.message || e)));
 </script>
