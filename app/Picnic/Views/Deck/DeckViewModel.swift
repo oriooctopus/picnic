@@ -627,7 +627,6 @@ final class DeckViewModel: ObservableObject {
     // computes the missing ones and regroups as they arrive.
     private var groupsTask: Task<Void, Never>?
     private var featurePrintsDone = 0
-    private static var reportedDistanceMonths: Set<String> = []
 
     private func assignGroups(for assets: [PHAsset]) {
         var lookup: [String: CompareGroup] = [:]
@@ -652,11 +651,16 @@ final class DeckViewModel: ObservableObject {
             await FeaturePrintStore.shared.prepare(ordered) {
                 Task { @MainActor [weak self] in self?.featurePrintFinished() }
             }
+            // Upload BEFORE the cancel/self guard, with whatever pairs are
+            // scored so far. It used to sit after `guard !Task.isCancelled,
+            // let self`, and only once per month per launch: closing the deck
+            // before the whole month was scored (self gone) or any id-list
+            // change (cancel) meant nothing was ever sent, so the similarity
+            // reviewer stayed empty (phone, 2026-12-12). `sendIfGrown` re-sends
+            // whenever more pairs are scored than last time.
+            CompareDistanceReport.sendIfGrown(monthKey: monthKey, assets: assets)
             guard !Task.isCancelled, let self else { return }
             self.assignGroups(for: self.orderedItems.compactMap(\.phAsset))
-            if Self.reportedDistanceMonths.insert(monthKey).inserted {
-                CompareDistanceReport.send(monthKey: monthKey, assets: assets)
-            }
         }
     }
 

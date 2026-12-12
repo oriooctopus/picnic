@@ -134,11 +134,31 @@ enum CompareDistanceReport {
 
     private static let thumbSize = CGSize(width: 320, height: 320)
 
+    /// Pairs sent per month this launch: a later pass that has scored more
+    /// of the month re-sends (the server keeps the latest upload, and labels
+    /// live in their own file keyed by photo pair, so nothing is lost).
+    @MainActor private static var sentPairCount: [String: Int] = [:]
+
+    /// Uploads the month's thumbnails and every scored adjacent pair to the
+    /// mirror server's similarity reviewer, if more pairs are scored than the
+    /// last upload had. Pairs are cheap to compute here (cached distances
+    /// only); the thumbnail encode + POST run detached.
     @MainActor
-    static func send(monthKey: String, assets: [PHAsset]) {
+    static func sendIfGrown(monthKey: String, assets: [PHAsset]) {
         let dated = assets.compactMap { a in a.creationDate.map { (asset: a, date: $0) } }
             .sorted { $0.date < $1.date }
-        guard dated.count > 1 else { return }
+        var pairs: [Pair] = []
+        for (prev, cur) in zip(dated, dated.dropFirst()) {
+            let gap = cur.date.timeIntervalSince(prev.date)
+            let aID = prev.asset.localIdentifier, bID = cur.asset.localIdentifier
+            guard gap <= GroupingService.maxGapSeconds, Calendar.current.isDate(prev.date, inSameDayAs: cur.date),
+                  let d = FeaturePrintStore.shared.cachedDistance(aID, bID) else { continue }
+            pairs.append(Pair(a: FeaturePrintStore.hashedKey(for: aID), b: FeaturePrintStore.hashedKey(for: bID),
+                              gapSeconds: Int(gap), distance: d))
+        }
+        guard pairs.count > (sentPairCount[monthKey] ?? 0) else { return }
+        sentPairCount[monthKey] = pairs.count
+        let finalPairs = pairs
         Task.detached {
             let iso = ISO8601DateFormatter()
             var photos: [Photo] = []
@@ -149,26 +169,23 @@ enum CompareDistanceReport {
                                     date: iso.string(from: item.date),
                                     thumb: jpeg.base64EncodedString()))
             }
-            var pairs: [Pair] = []
-            for (prev, cur) in zip(dated, dated.dropFirst()) {
-                let gap = cur.date.timeIntervalSince(prev.date)
-                let aID = prev.asset.localIdentifier, bID = cur.asset.localIdentifier
-                guard gap <= GroupingService.maxGapSeconds, Calendar.current.isDate(prev.date, inSameDayAs: cur.date),
-                      let d = FeaturePrintStore.shared.cachedDistance(aID, bID) else { continue }
-                pairs.append(Pair(a: FeaturePrintStore.hashedKey(for: aID), b: FeaturePrintStore.hashedKey(for: bID),
-                                  gapSeconds: Int(gap), distance: d))
-            }
-            guard !pairs.isEmpty else { return }
             var request = URLRequest(url: Config.mirrorQueueURL.deletingLastPathComponent().appendingPathComponent("similarity/upload"))
             request.httpMethod = "POST"
             request.timeoutInterval = 60
             request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             do {
-                request.httpBody = try JSONEncoder().encode(Body(month: monthKey, photos: photos, pairs: pairs))
-                _ = try await URLSession.shared.data(for: request)
+                request.httpBody = try JSONEncoder().encode(Body(month: monthKey, photos: photos, pairs: finalPairs))
+                let (_, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+                // A non-2xx used to count as sent. Forget the count so the next pass retries.
+                if !(200..<300).contains(status) {
+                    NSLog("similarity upload HTTP \(status)")
+                    await MainActor.run { sentPairCount[monthKey] = nil }
+                }
             } catch {
                 NSLog("similarity upload failed: \(error)")
+                await MainActor.run { sentPairCount[monthKey] = nil }
             }
         }
     }

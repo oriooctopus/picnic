@@ -129,7 +129,7 @@ async function loadMonth(m) {
 async function init() {
   const { months } = await api('/similarity/months');
   $('month').innerHTML = months.map((m) => `<option>${m}</option>`).join('');
-  if (!months.length) return;
+  if (!months.length) { $('info').textContent = 'No uploads yet'; return; }
   $('month').value = months[months.length - 1];
   await loadMonth($('month').value);
 }

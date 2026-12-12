@@ -663,9 +663,14 @@ export function createApp({
       if (req.method === 'POST' && url.pathname === '/similarity/upload') {
         if (!requireAuth(req, res)) return;
         const body = await readJsonBody(req, MAX_SIMILARITY_UPLOAD_BYTES);
+        // Logged both ways so "the reviewer is empty" can be told apart from
+        // "the phone never sent" in the journal (2026-12-12).
         try {
-          return send(res, 200, similarityStore().ingest(body));
+          const result = similarityStore().ingest(body);
+          console.log(`similarity upload ${body?.month}: ${body?.photos?.length} photos, ${body?.pairs?.length} pairs`);
+          return send(res, 200, result);
         } catch (e) {
+          console.log(`similarity upload rejected: ${e.message}`);
           return send(res, 400, { error: e.message });
         }
       }
