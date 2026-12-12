@@ -16,7 +16,9 @@ import UIKit
 /// cancel-out-of-window / refill loop, but the unit of work is "download the
 /// server's card-size JPEG into RemoteDisplayCache's disk cache" (encoded
 /// bytes, no decode, so the 750-card window (`remoteRadius`) costs ~475 MB of disk, not
-/// hundreds of MB of RAM). Remote videos are prefetched only in loaded-only mode,
+/// hundreds of MB of RAM). The same images are also downloaded outside the
+/// deck by `RemoteAlbumKeeper` (foreground / background task), so this window
+/// mostly finds them already cached. Remote videos are prefetched only in loaded-only mode,
 /// whole files into RemoteVideoCache (`recenterRemoteVideos`); otherwise one
 /// shared player streams the current video only.
 @MainActor

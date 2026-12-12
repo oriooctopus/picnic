@@ -26,6 +26,8 @@ final class AppState: ObservableObject {
     let offlineScanner: OfflineMonthScanner
     /// Keeps 300 unsorted photos at full quality on the phone; see OfflineKeeper.
     let offlineKeeper: OfflineKeeper
+    /// Keeps the remote album's display images on the phone; see RemoteAlbumKeeper.
+    let remoteAlbumKeeper = RemoteAlbumKeeper()
 
     @Published var monthBuckets: [MonthBucket] = []
     // Set by MonthCardView's "Clean up Google" context-menu button; MyLifeView
@@ -288,6 +290,9 @@ final class AppState: ObservableObject {
             isMonthSorted: { [sortStore] in sortStore.isMonthManuallySorted($0) },
             isUnsorted: { [sortStore] in sortStore.state(for: $0) == .unsorted },
             onAvailable: { [offlineScanner] in offlineScanner.markAvailable($0) })
+        // Same trigger for the remote album's images (own listing, own cache).
+        remoteAlbumKeeper.start(service: RemoteAlbumService.oliverAlbum,
+                                isUnsorted: { [sortStore] in sortStore.state(forID: $0) == .unsorted })
     }
 
     /// The BGProcessingTask body. The app may have been launched in the
@@ -308,9 +313,10 @@ final class AppState: ObservableObject {
             completed = true
             task.setTaskCompleted(success: success)
         }
-        task.expirationHandler = { [offlineKeeper] in
+        task.expirationHandler = { [offlineKeeper, remoteAlbumKeeper] in
             Task { @MainActor in
                 offlineKeeper.stop()
+                remoteAlbumKeeper.stop()
                 finish(false)
             }
         }
@@ -320,6 +326,11 @@ final class AppState: ObservableObject {
             isMonthSorted: { [sortStore] in sortStore.isMonthManuallySorted($0) },
             isUnsorted: { [sortStore] in sortStore.state(for: $0) == .unsorted },
             onAvailable: { [offlineScanner] in offlineScanner.markAvailable($0) })
-        finish(ranToEnd)
+        // After the photo pass: the remote images are the smaller job and need
+        // no PhotoKit, but the local floor is what offline mode relies on.
+        let remoteRanToEnd = await remoteAlbumKeeper.runInBackground(
+            service: RemoteAlbumService.oliverAlbum,
+            isUnsorted: { [sortStore] in sortStore.state(forID: $0) == .unsorted })
+        finish(ranToEnd && remoteRanToEnd)
     }
 }

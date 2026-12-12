@@ -251,6 +251,15 @@ private struct FilmstripThumbnail: View {
                     // The task is cancelled when the cell scrolls away, which
                     // ends the loop. Errors for the current card are surfaced
                     // by DeckView, so none are shown here.
+                    // The display JPEG on disk first (RemoteAlbumKeeper and the deck
+                    // prefetch put it there): a 72px thumbnail from it needs no
+                    // network, so cells are not gray after a reopen while the 60-entry
+                    // in-memory thumbnail cache is cold. Decoded off the main thread.
+                    if let displayURL = remote.displayURL {
+                        image = await Task.detached(priority: .userInitiated) {
+                            RemoteDisplayCache.thumbnail(for: displayURL, maxPixel: 72)
+                        }.value
+                    }
                     while image == nil, !Task.isCancelled {
                         if let loaded = try? await ThumbnailLoader.remoteImage(url: remote.thumbnailURL) {
                             image = loaded

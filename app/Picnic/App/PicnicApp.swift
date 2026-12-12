@@ -38,6 +38,7 @@ struct PicnicApp: App {
                     // it, a running pass gets iOS's grace period and a
                     // background task is queued to refill later.
                     appState.offlineKeeper.setActive(newPhase == .active)
+                    appState.remoteAlbumKeeper.setActive(newPhase == .active)
                     if newPhase == .background {
                         appState.offlineKeeper.beginGracePeriod()
                         OfflineKeeperBackground.schedule()
