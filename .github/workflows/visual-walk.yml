@@ -415,8 +415,8 @@ jobs:
       - name: Check filmstrip stays where the user scrolled it on a count-only change (pixel measurement)
         if: always()
         run: |
-          BEFORE="screenshots/48-filmstrip-browsed-before-count-change.png"
-          AFTER="screenshots/49-filmstrip-browsed-after-count-change.png"
+          BEFORE="screenshots/97-filmstrip-browsed-before-count-change.png"
+          AFTER="screenshots/98-filmstrip-browsed-after-count-change.png"
           if [ ! -f "$BEFORE" ] || [ ! -f "$AFTER" ]; then
             echo "Missing $BEFORE or $AFTER (likely an only_testing run that excluded test48FilmstripStaysWhereUserScrolledOnCountOnlyChange) — skipping."
             if [ -z "${{ github.event.inputs.only_testing }}" ]; then

@@ -1776,7 +1776,7 @@ final class WalkthroughUITests: XCTestCase {
                        thenHoldForDuration: 0)
             Thread.sleep(forTimeInterval: 0.8)
         }
-        capture("48-filmstrip-browsed-before-count-change", delay: 0.5)
+        capture("97-filmstrip-browsed-before-count-change", delay: 0.5)
 
         // Count-only change: the current photo stays, the strip grows around it.
         app.buttons["deck.filter"].tap()
@@ -1795,7 +1795,7 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertEqual(totalCount(fromPosition: position.label), Self.largeMonthCount,
                        "Un-hiding should restore the full count (got '\(position.label)')")
 
-        capture("49-filmstrip-browsed-after-count-change", delay: 1.0)
+        capture("98-filmstrip-browsed-after-count-change", delay: 1.0)
     }
 
     /// Reads the deck's pending-delete badge, treating its absence as 0 — the
