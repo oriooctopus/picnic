@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { JobQueue, STATUSES, replaceJobId } from './lib/queue.mjs';
 import { loadToken, checkBearerAuth, tokensMatch } from './lib/auth.mjs';
 import { createAutoDrain, createCdpProbe, createWorkerSpawn, isAutoDrainEnabled } from './lib/autodrain.mjs';
+import { SwipeLog } from './lib/swipes.mjs';
 import { ReconcileStore, sectionForCameraModel } from './lib/reconcile.mjs';
 import { AlbumStore, ID_RE, defaultAlbumsDir } from './lib/album.mjs';
 import { SuperappUploads, RESOLVE_ACTIONS } from './lib/superapp-uploads.mjs';
@@ -49,6 +50,8 @@ const superappUploads = new SuperappUploads(SUPERAPP_UPLOADS_PATH, SUPERAPP_RESO
 // request so tests can set the env late.
 const similarityStore = () => new SimilarityStore(process.env.PICNIC_SIMILARITY_DIR || join(homedir(), '.local/share/picnic/similarity'));
 const SIMILARITY_HTML_PATH = join(dirname(fileURLToPath(import.meta.url)), 'similarity-review.html');
+// Append-only record of every phone swipe; loaded once so eventId dedupe is in-memory.
+const swipes = new SwipeLog(process.env.PICNIC_SWIPES_PATH || join(homedir(), '.local', 'share', 'picnic', 'swipes.jsonl'));
 const MAX_SIMILARITY_UPLOAD_BYTES = 40 * 1024 * 1024;
 
 const queue = new JobQueue(QUEUE_PATH);
@@ -656,6 +659,24 @@ export function createApp({
         }
         const job = queue.update(id, { status: 'not_in_google', error: null, closedReason: body.reason.trim() });
         return send(res, 200, { job });
+      }
+
+      // ----- Swipe log: append-only record of every phone swipe -------------
+      if (req.method === 'POST' && url.pathname === '/swipes') {
+        if (!requireAuth(req, res)) return;
+        const body = await readJsonBody(req, MAX_SIMILARITY_UPLOAD_BYTES);
+        try {
+          const result = swipes.append(body?.events);
+          console.log(`swipes: accepted ${result.accepted}, duplicates ${result.duplicates}`);
+          return send(res, 200, result);
+        } catch (e) {
+          console.log(`swipes rejected: ${e.message}`);
+          return send(res, 400, { error: e.message });
+        }
+      }
+      if (req.method === 'GET' && url.pathname === '/swipes/latest') {
+        if (!requireAuth(req, res)) return;
+        return send(res, 200, { items: swipes.latest() });
       }
 
       // ----- Compare-similarity ground-truth routes -------------------------

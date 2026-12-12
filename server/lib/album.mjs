@@ -10,7 +10,7 @@
  * albumId and mediaKey are untrusted URL/body text; both are validated against
  * ID_RE before they ever reach a path join.
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, openSync, writeSync, fsyncSync, closeSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mergeItems } from './listing.mjs';
@@ -145,7 +145,16 @@ export class AlbumStore {
     const decisions = this.loadDecisions();
     if (decision === null) delete decisions[mediaKey];
     else decisions[mediaKey] = decision;
-    writeFileSync(join(this.dir, 'decisions.json'), JSON.stringify(decisions));
+    // Atomic (tmp + fsync + rename): a crash mid-write must not leave a torn decisions.json.
+    const path = join(this.dir, 'decisions.json');
+    const fd = openSync(`${path}.tmp`, 'w');
+    try {
+      writeSync(fd, JSON.stringify(decisions));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(`${path}.tmp`, path);
   }
 
   thumbPath(mediaKey) {

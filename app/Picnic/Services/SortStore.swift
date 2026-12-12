@@ -34,8 +34,12 @@ final class SortStore: ObservableObject {
         UserDefaults.standard.string(forKey: Self.lastSwipedMonthKeyDefaultsKey)
     }
 
-    init(context: ModelContext) {
+    /// nil = no journaling (previews, unit tests that don't care); AppState always passes one.
+    private let journal: SwipeJournal?
+
+    init(context: ModelContext, journal: SwipeJournal? = nil) {
         self.context = context
+        self.journal = journal
         let streak = try? fetchOrCreateStreak()
         streakCount = streak?.count ?? 0
         streakCountedDay = streak.map { Calendar.current.startOfDay(for: $0.lastActiveDay) }
@@ -51,6 +55,53 @@ final class SortStore: ObservableObject {
                 .filter(\.manuallyMarkedSorted)
                 .map(\.monthKey)
         )
+        if stateCache.isEmpty, let journal { restore(from: journal.latestStates()) }
+    }
+
+    // MARK: Restore from the swipe journal
+
+    /// Rebuilds sort state from the journal's latest-per-item map, only when
+    /// no AssetSortRecord exists (a lost or quarantined SwiftData store).
+    /// Not a user action: no streak bump, no journaling, one save.
+    /// Returns how many items were restored.
+    @discardableResult
+    func restore(from latest: [String: SwipeJournal.Latest]) -> Int {
+        guard stateCache.isEmpty, !latest.isEmpty else { return 0 }
+        var restored = 0
+        for (id, entry) in latest {
+            let at = SwipeJournal.date(fromISO: entry.at) ?? Date()
+            if id.hasPrefix(SwipeJournal.monthItemPrefix) {
+                let key = String(id.dropFirst(SwipeJournal.monthItemPrefix.count))
+                let meta = MonthSortMeta(monthKey: key, manuallyMarkedSorted: entry.state == "sorted")
+                meta.updatedAt = at
+                context.insert(meta)
+                if meta.manuallyMarkedSorted { manuallySortedMonths.insert(key) }
+            } else if let state = SortState(rawValue: entry.state) {
+                let record = AssetSortRecord(assetLocalID: id, monthKey: entry.monthKey, state: state)
+                record.updatedAt = at
+                context.insert(record)
+                stateCache[id] = state
+            } else {
+                print("SortStore.restore: skipping \(id), unknown state \(entry.state)")
+                continue
+            }
+            restored += 1
+        }
+        do { try context.save() } catch { print("SortStore.restore: SAVE FAILED, restored state is in memory only: \(error)") }
+        print("SortStore.restore: rebuilt \(restored) item(s) from the swipe journal")
+        objectWillChange.send()
+        return restored
+    }
+
+    /// Last resort when the local journal is gone too: ask the server's log.
+    /// Skipped (loudly) if the fetch fails; skipped silently if the store filled in meanwhile.
+    @discardableResult
+    func restoreFromServerIfEmpty(fetch: () async throws -> [String: SwipeJournal.Latest]) async -> Int {
+        guard stateCache.isEmpty else { return 0 }
+        do { return restore(from: try await fetch()) } catch {
+            print("SortStore: server swipe restore skipped, fetch failed: \(error)")
+            return 0
+        }
     }
 
     // MARK: Streak
@@ -137,13 +188,19 @@ final class SortStore: ObservableObject {
     }
 
     func setState(_ state: SortState, for asset: PHAsset, monthKey: String) {
-        setState(state, forID: asset.localIdentifier, monthKey: monthKey)
+        setState(state, forID: asset.localIdentifier, monthKey: monthKey, assetMeta: .init(
+            creationDate: asset.creationDate.map(SwipeJournal.isoString),
+            pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight, mediaType: asset.mediaType.rawValue))
     }
 
     /// `recordsActivity: false` is for re-seeding the cache from the server
     /// when a remote deck opens: that is not the user sorting anything, so it
     /// must not bump the streak.
-    func setState(_ state: SortState, forID id: String, monthKey: String, recordsActivity: Bool = true) {
+    ///
+    /// Every call is journaled first (undo included: it is a user action).
+    func setState(_ state: SortState, forID id: String, monthKey: String, recordsActivity: Bool = true,
+                  assetMeta: SwipeJournal.Event.Asset? = nil) {
+        journal?.append(itemId: id, monthKey: monthKey, state: state.rawValue, asset: assetMeta)
         if let existing = record(forID: id) {
             existing.state = state
             existing.updatedAt = Date()
@@ -215,6 +272,7 @@ final class SortStore: ObservableObject {
     }
 
     func setMonthManuallySorted(_ sorted: Bool, monthKey: String) {
+        journal?.append(itemId: SwipeJournal.monthItemPrefix + monthKey, monthKey: monthKey, state: sorted ? "sorted" : "unsorted")
         let descriptor = FetchDescriptor<MonthSortMeta>(predicate: #Predicate { $0.monthKey == monthKey })
         if let existing = try? context.fetch(descriptor).first {
             existing.manuallyMarkedSorted = sorted

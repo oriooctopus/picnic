@@ -64,6 +64,7 @@ final class AppState: ObservableObject {
     #endif
 
     private let modelContext: ModelContext
+    private let swipeRestoreFetch: () async throws -> [String: SwipeJournal.Latest]
 
     init() {
         modelContext = ModelContext(PersistenceController.container)
@@ -148,7 +149,17 @@ final class AppState: ObservableObject {
         #endif
         // Constructed here, after the reset block above — see the
         // LOAD-BEARING ORDERING comment at the top of init().
-        sortStore = SortStore(context: modelContext)
+        #if DEBUG
+        // UI tests must never hit the real server, and a reset must also
+        // forget the journal (before SortStore init, or its restore would re-add the marks).
+        if args.contains("--reset-sort-state") { SwipeJournal.deleteFiles() }
+        let journal = args.contains("--seed-library") ? SwipeJournal(upload: { _ in }) : SwipeJournal()
+        if args.contains("--seed-library") { swipeRestoreFetch = { [:] } } else { swipeRestoreFetch = SwipeJournal.fetchLatest }
+        #else
+        let journal = SwipeJournal()
+        swipeRestoreFetch = SwipeJournal.fetchLatest
+        #endif
+        sortStore = SortStore(context: modelContext, journal: journal)
         #if DEBUG
         // UI-test mode (every UI test launches with --seed-library) must never
         // reach the real Outfits server: inject an uploader (and un-log) that just succeeds.
@@ -156,13 +167,13 @@ final class AppState: ObservableObject {
         if args.contains("--seed-library") {
             jobs = JobRuntime(
                 context: modelContext, pathSource: NetworkPathWatcher(), outfitUpload: { _ in }, outfitRemove: { _ in },
-                trimReplace: TrimReplaceStore(upload: { _, _ in })
+                trimReplace: TrimReplaceStore(upload: { _, _ in }), swipeJournal: journal
             )
         } else {
-            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher())
+            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
         }
         #else
-        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher())
+        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
         #endif
         offlineDownloader = OfflineDownloader()
         #if DEBUG
@@ -184,6 +195,9 @@ final class AppState: ObservableObject {
     func bootstrap() async {
         HangRecorder.shared.mark("bootstrap.start")
         defer { HangRecorder.shared.mark("bootstrap.end") }
+        // Empty store AND no local journal: rebuild from the server's log. Off the launch path (a
+        // fetch timeout must not delay the UI); SortStore republishes when it lands.
+        Task { [sortStore, swipeRestoreFetch] in await sortStore.restoreFromServerIfEmpty(fetch: swipeRestoreFetch) }
         // The job-side sequence (listen for network, settle armed jobs, first
         // drain, or just allow foreground drains without photo access) lives in
         // JobRuntime.bootstrap, which is tested; only the library work is here.

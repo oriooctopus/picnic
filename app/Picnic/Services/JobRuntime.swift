@@ -33,6 +33,7 @@ final class JobRuntime {
         trimCandidates: @escaping (TrimReplaceStore) async -> [TrimBackfillCandidate] = { await TrimBackfillScanner.candidates(store: $0) },
         existingAssetIDs: @escaping ([String]) -> Set<String> = existingPhotoAssetIDs,
         fetchStatus: @escaping () async throws -> MirrorQueueStatus = MirrorClient.fetchStatus,
+        swipeJournal: SwipeJournal? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.pathSource = pathSource
@@ -58,7 +59,8 @@ final class JobRuntime {
             async let o: Void = outfit.drainQueue(ignoreBackoff: ignoreBackoff)
             async let t: Void = trimReplace.drain(ignoreBackoff: ignoreBackoff)
             async let c: Void = scans.drain()
-            _ = await (m, r, o, t, c)
+            async let s: Void = swipeJournal?.drain(ignoreBackoff: ignoreBackoff) ?? ()
+            _ = await (m, r, o, t, c, s)
         })
     }
 
