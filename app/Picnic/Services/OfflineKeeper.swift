@@ -141,6 +141,14 @@ final class OfflineKeeper: ObservableObject {
         var available: Set<String> = []
         var failed: Set<String> = []
         var index = 0
+        // Diagnostic only (keeper downloads all failing in ~50 ms on the phone,
+        // 2026-12-12): per-request failure reasons, reported once per pass.
+        let log = KeeperDownloadLog()
+        var passTally = KeeperTally()
+        defer {
+            passTally.cancelled = Task.isCancelled
+            OfflineProbeReport.sendKeeper(passTally, availableReached: available.count)
+        }
         while !Task.isCancelled, available.count < Self.targetCount, index < candidates.count {
             let batch = Array(candidates[index..<min(index + Self.batchSize, candidates.count)])
             index += batch.count
@@ -162,7 +170,12 @@ final class OfflineKeeper: ObservableObject {
             let wanted = Set(Self.idsToDownload(ordered: ordered.filter { !failed.contains($0) },
                                                 available: available, target: Self.targetCount))
             let toDownload = batch.filter { wanted.contains($0.localIdentifier) }
-            let downloaded = await Self.succeeded(in: toDownload) { await Self.download($0) }
+            let downloaded = await Self.succeeded(in: toDownload) { await Self.download($0, log: log) }
+            var batchTally = KeeperTally()
+            for o in log.drain() { batchTally.record(o) }
+            if batchTally.requests > 0 { HangRecorder.shared.mark("keeper.dl \(batchTally.compact)") }
+            passTally.merge(batchTally)
+            passTally.batches += 1
             failed.formUnion(wanted.subtracting(downloaded))
             available.formUnion(downloaded)
             store.add(downloaded)
@@ -206,8 +219,9 @@ final class OfflineKeeper: ObservableObject {
 
     /// Downloads the screen-size image into PhotoKit's store, exactly the
     /// request `DeckPrefetcher.start` makes. True only for a complete image.
-    private nonisolated static func download(_ asset: PHAsset) async -> Bool {
-        await withCheckedContinuation { continuation in
+    private nonisolated static func download(_ asset: PHAsset, log: KeeperDownloadLog) async -> Bool {
+        let started = DispatchTime.now().uptimeNanoseconds
+        return await withCheckedContinuation { continuation in
             var didResume = false
             PHImageManager.default().requestImage(
                 for: asset, targetSize: ThumbnailLoader.screenPixelSize, contentMode: .aspectFit,
@@ -215,7 +229,16 @@ final class OfflineKeeper: ObservableObject {
             ) { image, info in
                 guard !didResume else { return }
                 didResume = true
-                continuation.resume(returning: DeckPrefetcher.isCompleteScreenImage(image, info))
+                let ok = DeckPrefetcher.isCompleteScreenImage(image, info)
+                let error = (info?[PHImageErrorKey] as? NSError).map { "\($0.domain) \($0.code): \($0.localizedDescription)" }
+                log.add(DownloadOutcome(
+                    kind: DownloadOutcome.classify(hasImage: image != nil,
+                                                   degraded: (info?[PHImageResultIsDegradedKey] as? Bool) == true,
+                                                   cancelled: (info?[PHImageCancelledKey] as? Bool) == true),
+                    inCloud: (info?[PHImageResultIsInCloudKey] as? Bool) == true,
+                    error: error,
+                    elapsedMs: Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000))
+                continuation.resume(returning: ok)
             }
         }
     }
@@ -265,5 +288,64 @@ final class OfflineStorageMeter: ObservableObject {
             publishedGeneration = myGeneration
             bytes = ids.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) } + Int64(warm)
         }
+    }
+}
+
+/// One keeper download request's outcome, for the diagnostic report only.
+struct DownloadOutcome: Sendable {
+    enum Kind: String { case ok, nilImage, degraded, cancelled }
+    let kind: Kind
+    let inCloud: Bool
+    let error: String?
+    let elapsedMs: Double
+
+    /// Precedence cancelled > nil > degraded; `ok` matches isCompleteScreenImage.
+    nonisolated static func classify(hasImage: Bool, degraded: Bool, cancelled: Bool) -> Kind {
+        if cancelled { return .cancelled }
+        if !hasImage { return .nilImage }
+        return degraded ? .degraded : .ok
+    }
+}
+
+/// Collects outcomes from the concurrent download callbacks.
+final class KeeperDownloadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [DownloadOutcome] = []
+    func add(_ o: DownloadOutcome) { lock.lock(); outcomes.append(o); lock.unlock() }
+    func drain() -> [DownloadOutcome] { lock.lock(); defer { lock.unlock() }; let o = outcomes; outcomes = []; return o }
+}
+
+struct KeeperTally {
+    private(set) var counts: [String: Int] = [:]
+    private(set) var inCloudCount = 0
+    private(set) var sampleErrors: [String] = []
+    private(set) var elapsedMs: [Double] = []
+    var batches = 0
+    var cancelled = false
+    static let maxSampleErrors = 5
+
+    var requests: Int { counts.values.reduce(0, +) }
+    var minMs: Double? { elapsedMs.min() }
+    var maxMs: Double? { elapsedMs.max() }
+    var medianMs: Double? { elapsedMs.isEmpty ? nil : elapsedMs.sorted()[elapsedMs.count / 2] }
+
+    mutating func record(_ o: DownloadOutcome) {
+        counts[o.kind.rawValue, default: 0] += 1
+        if o.inCloud { inCloudCount += 1 }
+        if let e = o.error, sampleErrors.count < Self.maxSampleErrors, !sampleErrors.contains(e) { sampleErrors.append(e) }
+        elapsedMs.append(o.elapsedMs)
+    }
+
+    mutating func merge(_ other: KeeperTally) {
+        for (k, v) in other.counts { counts[k, default: 0] += v }
+        inCloudCount += other.inCloudCount
+        for e in other.sampleErrors where sampleErrors.count < Self.maxSampleErrors && !sampleErrors.contains(e) { sampleErrors.append(e) }
+        elapsedMs += other.elapsedMs
+    }
+
+    /// HangRecorder mark text, e.g. `ok=0 nil=50 cancelled=0 degraded=0 cloud=0 err=NSCocoaErrorDomain 3: ...`.
+    var compact: String {
+        let c = { (k: DownloadOutcome.Kind) in counts[k.rawValue, default: 0] }
+        return "ok=\(c(.ok)) nil=\(c(.nilImage)) cancelled=\(c(.cancelled)) degraded=\(c(.degraded)) cloud=\(inCloudCount) err=\(sampleErrors.first ?? "-")"
     }
 }

@@ -254,7 +254,7 @@ struct ProbeTally {
 /// Fire-and-forget POST of a probe pass summary to /diag/offline-probe, built
 /// the same way as `HangRecorder.report()` (mirror queue host + MirrorToken).
 enum OfflineProbeReport {
-    private struct Body: Encodable {
+    private struct Body: Encodable, Sendable {
         let monthKey: String
         let timestamp: String
         let total: Int
@@ -276,8 +276,35 @@ enum OfflineProbeReport {
             queued: queued, cancelled: cancelled, seededCount: seededCount, seeded: tally.seeded,
             unseeded: tally.unseeded, warmThumbFiles: warm.files, warmThumbBytes: warm.bytes,
             sampleErrors: tally.sampleErrors)
+        post(path: "diag/offline-probe", body: body)
+    }
+
+    private struct KeeperBody: Encodable, Sendable {
+        let timestamp: String
+        let requests: Int
+        let counts: [String: Int]
+        let inCloudCount: Int
+        let sampleErrors: [String]
+        let minMs: Double?
+        let medianMs: Double?
+        let maxMs: Double?
+        let batches: Int
+        let availableReached: Int
+        let cancelled: Bool
+    }
+
+    /// Keeper pass summary (OfflineKeeper.run), sent at pass end including cancel.
+    @MainActor
+    static func sendKeeper(_ t: KeeperTally, availableReached: Int) {
+        post(path: "diag/offline-keeper", body: KeeperBody(
+            timestamp: ISO8601DateFormatter().string(from: Date()), requests: t.requests, counts: t.counts,
+            inCloudCount: t.inCloudCount, sampleErrors: t.sampleErrors, minMs: t.minMs, medianMs: t.medianMs,
+            maxMs: t.maxMs, batches: t.batches, availableReached: availableReached, cancelled: t.cancelled))
+    }
+
+    private static func post<B: Encodable & Sendable>(path: String, body: B) {
         Task.detached {
-            var request = URLRequest(url: Config.mirrorQueueURL.deletingLastPathComponent().appendingPathComponent("diag/offline-probe"))
+            var request = URLRequest(url: Config.mirrorQueueURL.deletingLastPathComponent().appendingPathComponent(path))
             request.httpMethod = "POST"
             request.timeoutInterval = Config.requestTimeout
             request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
@@ -285,7 +312,7 @@ enum OfflineProbeReport {
                 request.httpBody = try JSONEncoder().encode(body)
                 _ = try await URLSession.shared.data(for: request)
             } catch {
-                NSLog("offline-probe report failed: \(error)")
+                NSLog("\(path) report failed: \(error)")
             }
         }
     }
