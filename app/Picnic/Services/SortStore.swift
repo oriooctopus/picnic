@@ -56,6 +56,22 @@ final class SortStore: ObservableObject {
                 .map(\.monthKey)
         )
         if stateCache.isEmpty, let journal { restore(from: journal.latestStates()) }
+        if let journal { backfillIfFirstRun(journal) }
+    }
+
+    /// One-time: history made before the journal existed lives only in SwiftData, so the
+    /// first launch with records and no journal file copies it in (and so to the server).
+    private func backfillIfFirstRun(_ journal: SwipeJournal) {
+        guard !FileManager.default.fileExists(atPath: journal.url.path) else { return }
+        let records = (try? context.fetch(FetchDescriptor<AssetSortRecord>())) ?? []
+        let metas = (try? context.fetch(FetchDescriptor<MonthSortMeta>())) ?? []
+        let items = records.filter { $0.state != .unsorted }
+            .map { (itemId: $0.assetLocalID, monthKey: $0.monthKey, state: $0.stateRaw, at: $0.updatedAt) }
+            + metas.map { (itemId: SwipeJournal.monthItemPrefix + $0.monthKey, monthKey: $0.monthKey,
+                           state: $0.manuallyMarkedSorted ? "sorted" : "unsorted", at: $0.updatedAt) }
+        guard !items.isEmpty else { return }
+        journal.appendBackfill(items)
+        print("SortStore: backfilled \(items.count) pre-journal item(s) into the swipe journal")
     }
 
     // MARK: Restore from the swipe journal

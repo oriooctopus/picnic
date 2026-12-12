@@ -198,4 +198,31 @@ final class SwipeJournalTests: XCTestCase {
         await runtime.launch(authorization: .authorized)
         XCTAssertEqual(uploaded.map { $0.map(\.itemId) }, [["a"]])
     }
+
+    func testBackfillWritesExistingHistoryOnceAndNotAgain() throws {
+        let container = try TestSupport.inMemoryContainer()
+        let ctx = container.mainContext
+        let kept = AssetSortRecord(assetLocalID: "a", monthKey: "2026-10", state: .kept)
+        kept.updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        ctx.insert(kept)
+        ctx.insert(AssetSortRecord(assetLocalID: "u", monthKey: "2026-10", state: .unsorted))
+        ctx.insert(AssetSortRecord(assetLocalID: "gphotos:" + String(repeating: "x", count: 80), monthKey: "remote:x", state: .skipped))
+        ctx.insert(MonthSortMeta(monthKey: "2026-09", manuallyMarkedSorted: true))
+        try ctx.save()
+        let journal = makeJournal()
+        _ = makeStore(container, journal: journal)
+        let events = journal.events()
+        XCTAssertEqual(Set(events.map(\.itemId)), ["a", "month:2026-09", "gphotos:" + String(repeating: "x", count: 80)])
+        XCTAssertTrue(events.allSatisfy { $0.eventId.hasPrefix("backfill-") && $0.eventId.count <= 64 })
+        XCTAssertEqual(events.first { $0.itemId == "a" }?.at, SwipeJournal.isoString(Date(timeIntervalSince1970: 1_700_000_000)))
+        XCTAssertEqual(events.first { $0.itemId == "month:2026-09" }?.state, "sorted")
+        _ = makeStore(container, journal: makeJournal())
+        XCTAssertEqual(makeJournal().events().count, 3, "the journal file exists now, so a second init must not backfill again")
+    }
+
+    func testBackfillOnEmptyStoreWritesNothing() throws {
+        let journal = makeJournal()
+        _ = makeStore(try TestSupport.inMemoryContainer(), journal: journal)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
 }

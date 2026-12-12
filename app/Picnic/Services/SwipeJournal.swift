@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Append-only record of every swipe, so a sort can never be lost.
@@ -105,19 +106,36 @@ final class SwipeJournal {
         scheduleDrain()
     }
 
-    private func flushUnwritten() {
-        while let event = unwritten.first {
-            do { try write(event) } catch {
-                print("SwipeJournal: APPEND FAILED, \(unwritten.count) event(s) held in memory and retried on next append: \(error)")
-                return
-            }
-            unwritten.removeFirst()
+    /// One-time backfill of pre-journal history, one fsynced file write. eventIds are
+    /// derived from the item id (hashed: remote ids can exceed the server's 64-char cap),
+    /// so a repeated backfill dedupes on the server.
+    func appendBackfill(_ items: [(itemId: String, monthKey: String, state: String, at: Date)]) {
+        let events = items.map { item in
+            let digest = SHA256.hash(data: Data(item.itemId.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+            return Event(eventId: "backfill-" + digest, itemId: item.itemId, monthKey: item.monthKey,
+                         state: item.state, at: Self.isoString(item.at), asset: nil)
         }
+        unwritten.append(contentsOf: events)
+        flushUnwritten()
+        scheduleDrain()
     }
 
-    private func write(_ event: Event) throws {
-        var line = try JSONEncoder().encode(event)
-        line.append(0x0A)
+    private func flushUnwritten() {
+        guard !unwritten.isEmpty else { return }
+        do { try write(unwritten) } catch {
+            print("SwipeJournal: APPEND FAILED, \(unwritten.count) event(s) held in memory and retried on next append: \(error)")
+            return
+        }
+        unwritten.removeAll()
+    }
+
+    private func write(_ events: [Event]) throws {
+        let encoder = JSONEncoder()
+        var line = Data()
+        for event in events {
+            line.append(try encoder.encode(event))
+            line.append(0x0A)
+        }
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !fm.fileExists(atPath: url.path), !fm.createFile(atPath: url.path, contents: nil) {
