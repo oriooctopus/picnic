@@ -412,6 +412,22 @@ jobs:
           python3 -m pip install --quiet --break-system-packages pillow
           python3 .github/scripts/check_filmstrip_current_cell_recentered.py "$BEFORE" "$AFTER"
 
+      - name: Check filmstrip stays where the user scrolled it on a count-only change (pixel measurement)
+        if: always()
+        run: |
+          BEFORE="screenshots/48-filmstrip-browsed-before-count-change.png"
+          AFTER="screenshots/49-filmstrip-browsed-after-count-change.png"
+          if [ ! -f "$BEFORE" ] || [ ! -f "$AFTER" ]; then
+            echo "Missing $BEFORE or $AFTER (likely an only_testing run that excluded test48FilmstripStaysWhereUserScrolledOnCountOnlyChange) — skipping."
+            if [ -z "${{ github.event.inputs.only_testing }}" ]; then
+              echo "::error::full-suite run, but the screenshot this check needs was never produced"
+              exit 1
+            fi
+            exit 0
+          fi
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 .github/scripts/check_filmstrip_browse_not_snapped.py "$BEFORE" "$AFTER"
+
       # Cold-open regression: with --simulate-undownloaded-images the filmstrip
       # cells must still show photos (local-only thumbnail), not flat gray.
       - name: Check filmstrip cells are not flat gray when network loads never return (pixel measurement)

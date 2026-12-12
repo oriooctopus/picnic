@@ -1716,6 +1716,88 @@ final class WalkthroughUITests: XCTestCase {
         capture("47-filmstrip-recentered-after-unhide", delay: 0.5)
     }
 
+    /// Regression for "the filmstrip snaps back to the current photo while I
+    /// browse it": a count-only change of the strip (here the hideSorted
+    /// toggle going off, the same shape as a remote album's loaded-only list
+    /// growing as downloads finish) used to re-center on the current photo
+    /// even after the user had scrolled the strip by hand. Hides 12 sorted
+    /// photos, flicks the strip far from the current photo, un-hides (count
+    /// grows, current photo unchanged) and checks by pixels that no
+    /// white-bordered current cell has been pulled back to the strip's center.
+    func test48FilmstripStaysWhereUserScrolledOnCountOnlyChange() throws {
+        relaunch(withExtraArguments: ["--seed-large-month", "--reset-hide-sorted", "--reset-sort-state"])
+        XCTAssertTrue(app.staticTexts["My life"].waitForExistence(timeout: 30), "My life header should appear")
+        let largeMonth = app.descendants(matching: .any)["monthCard.2026-06"].firstMatch
+        XCTAssertTrue(waitForElementByScrolling(largeMonth, initialTimeout: 120),
+                      "The large seeded month (2026-06) should appear in the grid")
+        largeMonth.tap()
+        let deckCard = app.descendants(matching: .any)["deck.card"].firstMatch
+        XCTAssertTrue(deckCard.waitForExistence(timeout: 60), "Deck should open on the large month")
+        let position = app.descendants(matching: .any)["deck.position"].firstMatch
+        XCTAssertTrue(position.waitForExistence(timeout: 10), "Position label should appear")
+
+        app.buttons["deck.filter"].tap()
+        let sortedPicsToggle = app.descendants(matching: .any)["deck.hideSortedToggle"].firstMatch
+        XCTAssertTrue(sortedPicsToggle.waitForExistence(timeout: 5), "Hide-sorted popover should offer the 'Sorted pics' toggle")
+        sortedPicsToggle.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        if sortedPicsToggle.exists, sortedPicsToggle.value as? String != "on" {
+            sortedPicsToggle.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(sortedPicsToggle.value as? String, "on", "Hide-sorted toggle did not turn on")
+        tapOutside()
+
+        let swipeCount = 12
+        for i in 0..<swipeCount {
+            let goingLeft = i % 2 == 0
+            let fromX: CGFloat = goingLeft ? 0.8 : 0.2
+            let toX: CGFloat = goingLeft ? 0.05 : 0.95
+            deckCard.coordinate(withNormalizedOffset: CGVector(dx: fromX, dy: 0.5))
+                .press(forDuration: 0.1,
+                       thenDragTo: deckCard.coordinate(withNormalizedOffset: CGVector(dx: toX, dy: 0.5)),
+                       withVelocity: .default,
+                       thenHoldForDuration: 0.1)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        XCTAssertEqual(totalCount(fromPosition: position.label), Self.largeMonthCount - swipeCount,
+                       "hideSorted should have hidden the \(swipeCount) swiped photos (got '\(position.label)')")
+
+        // Flick the strip by hand, far past the current photo. y comes from a
+        // thumbnail's frame (vertical position is reliable; x frames are not).
+        let thumb0 = app.descendants(matching: .any)["filmstrip.thumb.0"].firstMatch
+        XCTAssertTrue(thumb0.waitForExistence(timeout: 10), "Filmstrip should be showing")
+        let stripY = thumb0.frame.midY / app.frame.height
+        for _ in 0..<6 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: stripY))
+                .press(forDuration: 0.05,
+                       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: stripY)),
+                       withVelocity: .fast,
+                       thenHoldForDuration: 0)
+            Thread.sleep(forTimeInterval: 0.8)
+        }
+        capture("48-filmstrip-browsed-before-count-change", delay: 0.5)
+
+        // Count-only change: the current photo stays, the strip grows around it.
+        app.buttons["deck.filter"].tap()
+        if !sortedPicsToggle.waitForExistence(timeout: 3) {
+            app.buttons["deck.filter"].tap()
+        }
+        XCTAssertTrue(sortedPicsToggle.waitForExistence(timeout: 5), "Hide-sorted popover should reopen")
+        sortedPicsToggle.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        if sortedPicsToggle.exists, sortedPicsToggle.value as? String != "off" {
+            sortedPicsToggle.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(sortedPicsToggle.value as? String, "off", "Hide-sorted toggle did not turn off")
+        tapOutside()
+        XCTAssertEqual(totalCount(fromPosition: position.label), Self.largeMonthCount,
+                       "Un-hiding should restore the full count (got '\(position.label)')")
+
+        capture("49-filmstrip-browsed-after-count-change", delay: 1.0)
+    }
+
     /// Reads the deck's pending-delete badge, treating its absence as 0 — the
     /// badge view is only rendered `if viewModel.pendingDeleteIDs.count > 0`
     /// (DeckView.swift), so "not present" and "present showing 0" are the
