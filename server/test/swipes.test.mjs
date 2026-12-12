@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, appendFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { SwipeLog } from '../lib/swipes.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'picnic-swipes-test-'));
@@ -30,11 +30,10 @@ test('append is idempotent by eventId and survives reload', () => {
   assert.equal(JSON.parse(readFileSync(p, 'utf8').split('\n')[0]).receivedAt.length > 10, true);
 });
 
-test('a torn final line without newline is ignored loudly and never rewritten', () => {
+test('a torn final line is preserved in a sidecar, truncated, and later appends reload cleanly', () => {
   const p = fresh();
   new SwipeLog(p).append([ev('e1', 'a', 'kept', '2026-12-01T00:00:00Z')]);
   appendFileSync(p, '{"eventId":"torn","ite');
-  const before = readFileSync(p, 'utf8');
   const errs = [];
   const orig = console.error;
   console.error = (...a) => errs.push(a.join(' '));
@@ -43,7 +42,13 @@ test('a torn final line without newline is ignored loudly and never rewritten', 
   assert.equal(errs.length, 1);
   assert.match(errs[0], /torn final line/);
   assert.deepEqual(Object.keys(log.latest()), ['a']);
-  assert.equal(readFileSync(p, 'utf8'), before);
+  const sidecars = readdirSync(dir).filter((f) => f.startsWith(`${basename(p)}.torn-`));
+  assert.equal(sidecars.length, 1);
+  assert.equal(readFileSync(join(dir, sidecars[0]), 'utf8'), '{"eventId":"torn","ite');
+  log.append([ev('e2', 'b', 'kept', '2026-12-01T00:00:01Z')]);
+  const reloaded = new SwipeLog(p);
+  assert.deepEqual(Object.keys(reloaded.latest()).sort(), ['a', 'b']);
+  assert.equal(readFileSync(p, 'utf8').split('\n').filter(Boolean).length, 2);
 });
 
 test('an unparsable line mid-file throws', () => {

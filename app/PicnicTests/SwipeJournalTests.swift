@@ -213,7 +213,7 @@ final class SwipeJournalTests: XCTestCase {
         _ = makeStore(container, journal: journal)
         let events = journal.events()
         XCTAssertEqual(Set(events.map(\.itemId)), ["a", "month:2026-09", "gphotos:" + String(repeating: "x", count: 80)])
-        XCTAssertTrue(events.allSatisfy { $0.eventId.hasPrefix("backfill-") && $0.eventId.count <= 64 })
+        XCTAssertTrue(events.allSatisfy { $0.eventId.count <= 64 })
         XCTAssertEqual(events.first { $0.itemId == "a" }?.at, SwipeJournal.isoString(Date(timeIntervalSince1970: 1_700_000_000)))
         XCTAssertEqual(events.first { $0.itemId == "month:2026-09" }?.state, "sorted")
         _ = makeStore(container, journal: makeJournal())

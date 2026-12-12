@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Append-only record of every swipe, so a sort can never be lost.
@@ -106,16 +105,14 @@ final class SwipeJournal {
         scheduleDrain()
     }
 
-    /// One-time backfill of pre-journal history, one fsynced file write. eventIds are
-    /// derived from the item id (hashed: remote ids can exceed the server's 64-char cap),
-    /// so a repeated backfill dedupes on the server.
+    /// One-time backfill of pre-journal history, one fsynced file write, each event
+    /// stamped with its record's own time. UUID eventIds like any event (a derived id
+    /// from a remote itemId could exceed the server's 64-char cap and poison its batch).
     func appendBackfill(_ items: [(itemId: String, monthKey: String, state: String, at: Date)]) {
-        let events = items.map { item in
-            let digest = SHA256.hash(data: Data(item.itemId.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
-            return Event(eventId: "backfill-" + digest, itemId: item.itemId, monthKey: item.monthKey,
-                         state: item.state, at: Self.isoString(item.at), asset: nil)
-        }
-        unwritten.append(contentsOf: events)
+        unwritten.append(contentsOf: items.map {
+            Event(eventId: UUID().uuidString, itemId: $0.itemId, monthKey: $0.monthKey,
+                  state: $0.state, at: Self.isoString($0.at), asset: nil)
+        })
         flushUnwritten()
         scheduleDrain()
     }

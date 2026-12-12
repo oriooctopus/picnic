@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const SWIPE_STATES = new Set(['unsorted', 'markedForDelete', 'kept', 'deleted', 'skipped', 'sorted']);
@@ -36,16 +36,28 @@ export class SwipeLog {
     this.ids = new Set();
     mkdirSync(dirname(path), { recursive: true });
     if (!existsSync(path)) return;
-    const text = readFileSync(path, 'utf8');
+    const buf = readFileSync(path);
+    const lastNewline = buf.lastIndexOf(0x0a);
+    const text = buf.subarray(0, lastNewline + 1).toString('utf8');
+    const tail = buf.subarray(lastNewline + 1);
     const lines = text.split('\n');
-    const tail = lines.pop(); // '' when the file ends in a newline
+    lines.pop(); // '' after the final newline
     lines.forEach((line, i) => {
       if (!line) return;
       let ev;
       try { ev = JSON.parse(line); } catch (e) { throw new Error(`${path}: line ${i + 1} is corrupt: ${e.message}`); }
       this.#index(ev);
     });
-    if (tail) console.error(`[swipes] ${path}: ignoring torn final line without newline (never acked): ${tail.slice(0, 120)}`);
+    if (tail.length) {
+      // Never acked, so dropping it loses nothing; left in place, the next append would glue
+      // onto it and make a corrupt middle line that stops the server from starting.
+      const sidecar = `${path}.torn-${Date.now()}`;
+      const sfd = openSync(sidecar, 'w');
+      try { writeSync(sfd, tail); fsyncSync(sfd); } finally { closeSync(sfd); }
+      const fd = openSync(path, 'r+');
+      try { ftruncateSync(fd, lastNewline + 1); fsyncSync(fd); } finally { closeSync(fd); }
+      console.error(`[swipes] ${path}: torn final line without newline (never acked) moved to ${sidecar} and truncated: ${tail.toString('utf8', 0, 120)}`);
+    }
   }
 
   #index(ev) {
