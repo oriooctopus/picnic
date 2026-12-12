@@ -32,7 +32,7 @@ final class SwipeJournalTests: XCTestCase {
 
     private func makeStore(_ container: ModelContainer, journal: SwipeJournal?) -> SortStore {
         containers.append(container)
-        SortStore(context: container.mainContext, journal: journal)
+        return SortStore(context: container.mainContext, journal: journal)
     }
 
     private func keep(_ c: ModelContainer) -> ModelContainer { containers.append(c); return c }
