@@ -70,14 +70,20 @@ export class SimilarityStore {
     return { month, ...JSON.parse(readFileSync(path, 'utf8')), labels: this.labels(month) };
   }
 
-  /** Whole-map replace, latest wins. */
+  /**
+   * Merges the posted labels into the stored map (per key, latest wins).
+   * The page posts only the keys changed since its last successful save, so
+   * two devices labelling the same month don't erase each other's work, which
+   * a whole-map replace did. Labels are never removed, only flipped.
+   */
   saveLabels(month, labels) {
     if (!existsSync(join(this.monthDir(month), 'data.json'))) throw new Error('no such month');
     if (!labels || typeof labels !== 'object' || Array.isArray(labels)) throw new Error('labels must be an object');
     for (const [k, v] of Object.entries(labels)) {
       if (!LABEL_KEY_RE.test(k) || (v !== 'same' && v !== 'different')) throw new Error(`bad label ${k}`);
     }
-    writeAtomic(join(this.monthDir(month), 'labels.json'), JSON.stringify(labels));
-    return { saved: Object.keys(labels).length };
+    const merged = { ...this.labels(month), ...labels };
+    writeAtomic(join(this.monthDir(month), 'labels.json'), JSON.stringify(merged));
+    return { saved: Object.keys(merged).length };
   }
 }

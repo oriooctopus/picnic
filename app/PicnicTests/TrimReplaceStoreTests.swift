@@ -121,6 +121,26 @@ final class TrimReplaceStoreTests: XCTestCase {
         XCTAssertEqual(leftovers, [], "rejected duplicates leave no staged files behind")
     }
 
+    /// The scan mark must follow a durable enqueue: a failed enqueue leaves the
+    /// video unmarked so the next launch retries it, a queued one is marked.
+    func testBackfillMarksScannedOnlyAfterEnqueue() async throws {
+        let s = store(upload: { _, _ in })
+        let missing = s.stagingURL()   // never written: moveItem throws
+        await s.backfill(candidates: {
+            [TrimBackfillCandidate(entry: entry("tr-0000000000000001"), file: missing, scanMark: ("A", 1))]
+        })
+        XCTAssertNil(TrimReplaceStore.readScanned(dir)["A"], "failed enqueue must not mark the video scanned")
+        XCTAssertEqual(s.pendingCount, 0)
+
+        let url = s.stagingURL()
+        try Data("v".utf8).write(to: url)
+        await s.backfill(candidates: {
+            [TrimBackfillCandidate(entry: entry("tr-0000000000000001"), file: url, scanMark: ("A", 1))]
+        })
+        XCTAssertEqual(TrimReplaceStore.readScanned(dir)["A"], 1)
+        XCTAssertEqual(s.pendingCount, 1)
+    }
+
     func testReplaceIDIsDeterministicAndServerSafe() {
         let a = TrimReplaceStore.replaceID(localID: "X/L0/001", adjustmentData: Data("{\"start\":0}".utf8))
         XCTAssertEqual(a, TrimReplaceStore.replaceID(localID: "X/L0/001", adjustmentData: Data("{\"start\":0}".utf8)))

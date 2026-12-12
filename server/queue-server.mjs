@@ -124,10 +124,26 @@ const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 
 function readJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
   return new Promise((resolve, reject) => {
+    // utf8 decoding on the stream, not per chunk: `data += chunk` on raw
+    // Buffers turned a multi-byte character split across two chunks into
+    // U+FFFD in any body over ~64KB.
+    req.setEncoding('utf8');
     let data = '';
+    let tooBig = false;
     req.on('data', (chunk) => {
+      if (tooBig) return;
       data += chunk;
-      if (data.length > maxBytes) req.destroy();
+      if (data.length > maxBytes) {
+        // Answer 413 (via the handler's catch) and drain the rest. This used
+        // to req.destroy(), which settled nothing: no response, a hung
+        // handler, and the app saw a transport error and retried forever,
+        // blocking its queue behind the oversized job.
+        tooBig = true;
+        data = '';
+        const err = new Error(`body over ${maxBytes} bytes`);
+        err.status = 413;
+        reject(err);
+      }
     });
     req.on('end', () => {
       if (!data) return resolve({});
@@ -1064,7 +1080,7 @@ export function createApp({
 
       send(res, 404, { error: 'not found' });
     } catch (err) {
-      send(res, 500, { error: String(err && err.message ? err.message : err) });
+      send(res, err?.status ?? 500, { error: String(err && err.message ? err.message : err) });
     }
   });
 }

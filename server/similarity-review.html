@@ -94,22 +94,40 @@ const fmtGap = (s) => (s < 120 ? s + 's' : Math.round(s / 60) + 'm');
 
 function err(msg) { const e = $('err'); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
 
-// ---- saving: one request in flight, always sends the whole latest map ----
-let saving = false, dirty = false;
+// ---- saving: one request in flight, sends only the labels changed since the
+// last successful save (the server merges), so another device's labels for the
+// same month aren't overwritten. Unsaved changes also sit in localStorage and
+// retry every 5s: a failed save used to be dropped until the next tap, and
+// lost if the tab closed. ----
+const PENDING_KEY = () => 'simPending:' + S.month;
+let saving = false, retryTimer = null;
+function pending() { return JSON.parse(localStorage.getItem(PENDING_KEY()) || '{}'); }
 async function flush() {
-  if (saving) { dirty = true; return; }
-  saving = true; dirty = false;
+  if (saving) return;
+  const batch = pending();
+  if (!Object.keys(batch).length) { err(''); return; }
+  saving = true;
   try {
     const r = await fetch('/similarity/' + S.month + '/labels', {
-      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: S.labels }),
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: batch }), keepalive: true,
     });
     if (!r.ok) throw new Error('save failed: ' + r.status);
-    if (!dirty) err('');
-  } catch (e) { err(String(e.message || e)); dirty = false; }
-  saving = false;
-  if (dirty) flush();
+    // Drop only what was sent and is unchanged since; newer taps stay pending.
+    const now = pending();
+    for (const [k, v] of Object.entries(batch)) if (now[k] === v) delete now[k];
+    localStorage.setItem(PENDING_KEY(), JSON.stringify(now));
+    saving = false;
+    flush();
+  } catch (e) {
+    saving = false;
+    err(String(e.message || e) + ' · retrying');
+    clearTimeout(retryTimer); retryTimer = setTimeout(flush, 5000);
+  }
 }
-function setLabel(key, v) { S.labels[key] = v; }
+function setLabel(key, v) {
+  S.labels[key] = v;
+  const p = pending(); p[key] = v; localStorage.setItem(PENDING_KEY(), JSON.stringify(p));
+}
 function commit() { render(); flush(); }
 
 // ---- load ----
@@ -120,7 +138,8 @@ async function api(path) {
 }
 async function loadMonth(m) {
   const d = await api('/similarity/' + m + '/data');
-  S.month = m; S.photos = d.photos; S.pairs = d.pairs; S.labels = d.labels;
+  S.month = m; S.photos = d.photos; S.pairs = d.pairs; S.labels = { ...d.labels, ...pending() };  // unsaved taps from a closed tab win, then get sent
+  flush();
   S.pmap = {}; for (const p of S.pairs) S.pmap[pk(p.a, p.b)] = p;
   const first = S.pairs.findIndex((p) => !S.labels[pk(p.a, p.b)]);
   S.idx = first < 0 ? 0 : first;
@@ -284,10 +303,15 @@ window.addEventListener('keydown', (ev) => {
 // left = Different, right = Same, down = Back. The page is used on the phone,
 // where there are no arrow keys; a swipe there used to do nothing.
 // 50px minimum so a tap or a slight drag doesn't label.
+// A gesture that ever had two fingers is a pinch-zoom, never a label.
 let swipe = null;
-$('imgs').addEventListener('touchstart', (ev) => { const t = ev.touches[0]; swipe = { x: t.clientX, y: t.clientY }; }, { passive: true });
+$('imgs').addEventListener('touchstart', (ev) => {
+  const t = ev.touches[0];
+  swipe = ev.touches.length > 1 || (swipe && swipe.multi) ? { multi: true } : { x: t.clientX, y: t.clientY };
+}, { passive: true });
 $('imgs').addEventListener('touchend', (ev) => {
-  if (!swipe || S.mode !== 'pair') return;
+  if (ev.touches.length) return;   // fingers still down: wait for the last
+  if (!swipe || swipe.multi || S.mode !== 'pair') { swipe = null; return; }
   const t = ev.changedTouches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
   swipe = null;
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 50) return;

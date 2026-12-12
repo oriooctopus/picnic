@@ -30,6 +30,12 @@ struct TrimReplaceEntry: Codable, Equatable {
 struct TrimBackfillCandidate {
     let entry: TrimReplaceEntry
     let file: URL
+    /// The scan's "inspected at this modificationDate" mark for this video.
+    /// Written by `backfill` only once the candidate is durably queued (or
+    /// already known), never by the scan: a mark written before the enqueue
+    /// meant a kill in between, or an enqueue that threw, left the video
+    /// marked scanned and its replacement never queued (sweep, 2026-12-12).
+    var scanMark: (localID: String, stamp: Double)? = nil
 }
 
 /// Durable, file-based queue of trim replacements. Files (not SwiftData) on
@@ -176,13 +182,35 @@ final class TrimReplaceStore: ObservableObject {
     /// (queued OR confirmed) is skipped, so a second run enqueues nothing.
     func backfill(candidates: () async -> [TrimBackfillCandidate]) async {
         let known = doneIDs().union(entries().map(\.id))
+        var marks: [String: Double] = [:]
         for candidate in await candidates() {
             if known.contains(candidate.entry.id) {
                 try? FileManager.default.removeItem(at: candidate.file)
-                continue
+            } else {
+                do {
+                    try enqueue(candidate.entry, stagedFile: candidate.file)
+                } catch {
+                    // Not marked scanned, so the next launch inspects and
+                    // retries it. The staged copy would otherwise be orphaned.
+                    NSLog("trim backfill enqueue failed: \(error)")
+                    try? FileManager.default.removeItem(at: candidate.file)
+                    continue
+                }
             }
-            try? enqueue(candidate.entry, stagedFile: candidate.file)
+            if let mark = candidate.scanMark { marks[mark.localID] = mark.stamp }
         }
+        if !marks.isEmpty { Self.markScanned(marks, directory: directory) }
+    }
+
+    nonisolated static func scannedURL(_ directory: URL) -> URL { directory.appendingPathComponent("scanned-v2.json") }
+
+    nonisolated static func readScanned(_ directory: URL) -> [String: Double] {
+        (try? JSONDecoder().decode([String: Double].self, from: Data(contentsOf: scannedURL(directory)))) ?? [:]
+    }
+
+    nonisolated static func markScanned(_ marks: [String: Double], directory: URL) {
+        let merged = readScanned(directory).merging(marks) { _, new in new }
+        try? JSONEncoder().encode(merged).write(to: scannedURL(directory), options: .atomic)
     }
 
     /// Deterministic idempotency id: same asset + same adjustment payload always
@@ -293,8 +321,7 @@ enum TrimBackfillScanner {
     /// "inspected, nothing") must not block re-scans.
     @MainActor
     static func candidates(store: TrimReplaceStore, directory: URL = TrimReplaceStore.defaultDirectory) async -> [TrimBackfillCandidate] {
-        let scannedURL = directory.appendingPathComponent("scanned-v2.json")
-        var scanned = (try? JSONDecoder().decode([String: Double].self, from: Data(contentsOf: scannedURL))) ?? [:]
+        var scanned = TrimReplaceStore.readScanned(directory)
         // Off the main thread: assetResources(for:) is a synchronous PhotoKit
         // fetch per video, and on the phone this walk froze the launch deck
         // (X and every other tap dead) for 5 s (HangRecorder, Dec 2026).
@@ -321,12 +348,18 @@ enum TrimBackfillScanner {
         for (asset, stamp) in toInspect {
             let (row, candidate) = await inspect(asset, staging: store.stagingURL())
             rows.append(row)
-            // Only remember assets that were actually decided: an iCloud-only
-            // video (no network allowed here) is retried next launch.
-            if !row.verdict.hasPrefix("error") { scanned[asset.localIdentifier] = stamp }
-            if let candidate { found.append(candidate) }
+            // An iCloud-only video (no network allowed here) errors and is
+            // retried next launch.
+            // Only remember assets that were actually decided and need nothing:
+            // a found candidate is marked by backfill after it's queued.
+            if var candidate {
+                candidate.scanMark = (asset.localIdentifier, stamp)
+                found.append(candidate)
+            } else if !row.verdict.hasPrefix("error") {
+                scanned[asset.localIdentifier] = stamp
+            }
         }
-        try? JSONEncoder().encode(scanned).write(to: scannedURL, options: .atomic)
+        try? JSONEncoder().encode(scanned).write(to: TrimReplaceStore.scannedURL(directory), options: .atomic)
         if !rows.isEmpty { await TrimReplaceClient.postScanReport(rows) }
         return found
     }
