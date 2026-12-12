@@ -145,9 +145,10 @@ final class OfflineKeeper: ObservableObject {
         // 2026-12-12): per-request failure reasons, reported once per pass.
         let log = KeeperDownloadLog()
         var passTally = KeeperTally()
+        var lastBatch: KeeperBatchInfo?
         defer {
             passTally.cancelled = Task.isCancelled
-            OfflineProbeReport.sendKeeper(passTally, availableReached: available.count)
+            OfflineProbeReport.sendKeeper(passTally, availableReached: available.count, batch: lastBatch, storeCount: store.ids.count)
         }
         while !Task.isCancelled, available.count < Self.targetCount, index < candidates.count {
             let batch = Array(candidates[index..<min(index + Self.batchSize, candidates.count)])
@@ -181,6 +182,12 @@ final class OfflineKeeper: ObservableObject {
             store.add(downloaded)
             HangRecorder.shared.mark("keeper.downloaded \(downloaded.count)")
             availableCount = available.count
+            lastBatch = KeeperBatchInfo(
+                index: passTally.batches, unknown: unknown.count, probedOK: probedOK.count,
+                knownBeforeHit: batch.count - unknown.count, wanted: wanted.count, toDownload: toDownload.count,
+                available: available.count)
+            OfflineProbeReport.sendKeeper(passTally, availableReached: available.count,
+                                          batch: lastBatch, storeCount: store.ids.count)
             if !downloaded.isEmpty { onAvailable(Array(downloaded)) }
         }
         // After the floor is secured, so the downloads that make photos usable
@@ -348,4 +355,15 @@ struct KeeperTally {
         let c = { (k: DownloadOutcome.Kind) in counts[k.rawValue, default: 0] }
         return "ok=\(c(.ok)) nil=\(c(.nilImage)) cancelled=\(c(.cancelled)) degraded=\(c(.degraded)) cloud=\(inCloudCount) err=\(sampleErrors.first ?? "-")"
     }
+}
+
+/// What one keeper batch saw, for the diagnostic report.
+struct KeeperBatchInfo: Encodable, Sendable {
+    let index: Int
+    let unknown: Int
+    let probedOK: Int
+    let knownBeforeHit: Int
+    let wanted: Int
+    let toDownload: Int
+    let available: Int
 }

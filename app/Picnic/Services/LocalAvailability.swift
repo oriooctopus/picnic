@@ -96,7 +96,7 @@ final class LocalAvailability {
             // outcome removes the grid's seeded ids. Local months only.
             if let reportMonthKey, tally.total > 0 {
                 OfflineProbeReport.send(monthKey: reportMonthKey, tally: tally, seededCount: seededIDs.count,
-                                        queued: queue.count, cancelled: Task.isCancelled)
+                                        queued: queue.count, cancelled: Task.isCancelled, done: tally.total)
             }
         }
         await withTaskGroup(of: (String, ProbeResult).self) { group in
@@ -109,6 +109,12 @@ final class LocalAvailability {
             while let (id, result) = await group.next() {
                 let ok = result.reason.isAvailable
                 tally.record(result, seeded: seededIDs.contains(id))
+                // Incremental: a long pass on the phone never reached the end
+                // send (app suspended first). Cumulative, server keeps the latest.
+                if let reportMonthKey, tally.total == 20 || (tally.total > 20 && tally.total % 100 == 0) {
+                    OfflineProbeReport.send(monthKey: reportMonthKey, tally: tally, seededCount: seededIDs.count,
+                                            queued: queue.count, cancelled: false, done: tally.total)
+                }
                 probedIDs.insert(id)
                 // A negative answer also drops a SEEDED id: the grid's ids can
                 // be stale (the OS reclaims WarmThumbCache, iOS offloads an
@@ -259,6 +265,7 @@ enum OfflineProbeReport {
         let timestamp: String
         let total: Int
         let queued: Int
+        let done: Int
         let cancelled: Bool
         let seededCount: Int
         let seeded: [String: Int]
@@ -269,11 +276,11 @@ enum OfflineProbeReport {
     }
 
     @MainActor
-    static func send(monthKey: String, tally: ProbeTally, seededCount: Int, queued: Int, cancelled: Bool) {
+    static func send(monthKey: String, tally: ProbeTally, seededCount: Int, queued: Int, cancelled: Bool, done: Int) {
         let warm = WarmThumbCache.stats()
         let body = Body(
             monthKey: monthKey, timestamp: ISO8601DateFormatter().string(from: Date()), total: tally.total,
-            queued: queued, cancelled: cancelled, seededCount: seededCount, seeded: tally.seeded,
+            queued: queued, done: done, cancelled: cancelled, seededCount: seededCount, seeded: tally.seeded,
             unseeded: tally.unseeded, warmThumbFiles: warm.files, warmThumbBytes: warm.bytes,
             sampleErrors: tally.sampleErrors)
         post(path: "diag/offline-probe", body: body)
@@ -291,15 +298,22 @@ enum OfflineProbeReport {
         let batches: Int
         let availableReached: Int
         let cancelled: Bool
+        let batch: KeeperBatchInfo?
+        let storeCount: Int
+        let warmThumbFiles: Int
+        let warmThumbBytes: Int
     }
 
-    /// Keeper pass summary (OfflineKeeper.run), sent at pass end including cancel.
+    /// Keeper pass summary (OfflineKeeper.run): after every batch and at pass
+    /// end including cancel (the end alone never arrived from the phone).
     @MainActor
-    static func sendKeeper(_ t: KeeperTally, availableReached: Int) {
+    static func sendKeeper(_ t: KeeperTally, availableReached: Int, batch: KeeperBatchInfo?, storeCount: Int) {
+        let warm = WarmThumbCache.stats()
         post(path: "diag/offline-keeper", body: KeeperBody(
             timestamp: ISO8601DateFormatter().string(from: Date()), requests: t.requests, counts: t.counts,
             inCloudCount: t.inCloudCount, sampleErrors: t.sampleErrors, minMs: t.minMs, medianMs: t.medianMs,
-            maxMs: t.maxMs, batches: t.batches, availableReached: availableReached, cancelled: t.cancelled))
+            maxMs: t.maxMs, batches: t.batches, availableReached: availableReached, cancelled: t.cancelled,
+            batch: batch, storeCount: storeCount, warmThumbFiles: warm.files, warmThumbBytes: warm.bytes))
     }
 
     private static func post<B: Encodable & Sendable>(path: String, body: B) {
