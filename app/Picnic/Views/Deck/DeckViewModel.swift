@@ -307,7 +307,26 @@ final class DeckViewModel: ObservableObject {
     func probeAvailability() async {
         HangRecorder.shared.mark("deck.probeAvailability")
         let anchor = currentItem.flatMap { item in orderedItems.firstIndex { $0.id == item.id } } ?? 0
-        await availability.probe(items: orderedItems, startIndex: anchor, reportMonthKey: remote == nil ? monthKey : nil)
+        await availability.probe(items: orderedItems, startIndex: anchor, reportMonthKey: remote == nil ? monthKey : nil,
+                                     deckContext: { [weak self] in self?.probeDeckContext() })
+    }
+
+    /// Diagnostic snapshot for the offline-probe report (see ProbeDeckContext).
+    private func probeDeckContext() -> ProbeDeckContext {
+        var unsorted = 0, sorted = 0, screenshots = 0, videos = 0, unsortedNonShot = 0
+        for item in orderedItems where availability.isAvailable(item.id) {
+            let isUnsorted = (marks[item.id] ?? .unsorted) == .unsorted
+            let isShot = item.phAsset?.mediaSubtypes.contains(.photoScreenshot) ?? false
+            if isUnsorted { unsorted += 1 } else { sorted += 1 }
+            if isShot { screenshots += 1 }
+            if item.phAsset?.mediaType == .video { videos += 1 }
+            if isUnsorted && !isShot { unsortedNonShot += 1 }
+        }
+        return ProbeDeckContext(
+            orderedCount: orderedItems.count, visibleCount: visibleItems.count, currentIndex: currentIndex,
+            hideSorted: hideSorted, hideScreenshots: hideScreenshots, offlineOnly: offlineOnly, loadedOnly: loadedOnly,
+            availableUnsorted: unsorted, availableSorted: sorted, availableScreenshots: screenshots,
+            availableVideos: videos, availableUnsortedNonScreenshot: unsortedNonShot)
     }
 
     /// Unsorted, downloaded items after the current card in month order: the

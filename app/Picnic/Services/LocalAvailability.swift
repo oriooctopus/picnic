@@ -75,7 +75,8 @@ final class LocalAvailability {
     /// Probes `items` in month order starting at `startIndex` (wrapping), so
     /// the cards the user is about to swipe to are answered first. Skips ids
     /// already probed. Cancellable: a cancelled pass keeps what it learned.
-    func probe(items: [DeckItem], startIndex: Int, reportMonthKey: String? = nil) async {
+    func probe(items: [DeckItem], startIndex: Int, reportMonthKey: String? = nil,
+               deckContext: (@MainActor () -> ProbeDeckContext?)? = nil) async {
         guard !items.isEmpty else { return }
         let start = min(max(startIndex, 0), items.count - 1)
         // (index in month order, item). The index travels with the item so the
@@ -96,7 +97,7 @@ final class LocalAvailability {
             // outcome removes the grid's seeded ids. Local months only.
             if let reportMonthKey, tally.total > 0 {
                 OfflineProbeReport.send(monthKey: reportMonthKey, tally: tally, seededCount: seededIDs.count,
-                                        queued: queue.count, cancelled: Task.isCancelled, done: tally.total)
+                                        queued: queue.count, cancelled: Task.isCancelled, done: tally.total, deck: deckContext?())
             }
         }
         await withTaskGroup(of: (String, ProbeResult).self) { group in
@@ -113,7 +114,7 @@ final class LocalAvailability {
                 // send (app suspended first). Cumulative, server keeps the latest.
                 if let reportMonthKey, tally.total == 20 || (tally.total > 20 && tally.total % 100 == 0) {
                     OfflineProbeReport.send(monthKey: reportMonthKey, tally: tally, seededCount: seededIDs.count,
-                                            queued: queue.count, cancelled: false, done: tally.total)
+                                            queued: queue.count, cancelled: false, done: tally.total, deck: deckContext?())
                 }
                 probedIDs.insert(id)
                 // A negative answer also drops a SEEDED id: the grid's ids can
@@ -266,6 +267,7 @@ enum OfflineProbeReport {
         let total: Int
         let queued: Int
         let done: Int
+        let deck: ProbeDeckContext?
         let cancelled: Bool
         let seededCount: Int
         let seeded: [String: Int]
@@ -276,11 +278,11 @@ enum OfflineProbeReport {
     }
 
     @MainActor
-    static func send(monthKey: String, tally: ProbeTally, seededCount: Int, queued: Int, cancelled: Bool, done: Int) {
+    static func send(monthKey: String, tally: ProbeTally, seededCount: Int, queued: Int, cancelled: Bool, done: Int, deck: ProbeDeckContext?) {
         let warm = WarmThumbCache.stats()
         let body = Body(
             monthKey: monthKey, timestamp: ISO8601DateFormatter().string(from: Date()), total: tally.total,
-            queued: queued, done: done, cancelled: cancelled, seededCount: seededCount, seeded: tally.seeded,
+            queued: queued, done: done, deck: deck, cancelled: cancelled, seededCount: seededCount, seeded: tally.seeded,
             unseeded: tally.unseeded, warmThumbFiles: warm.files, warmThumbBytes: warm.bytes,
             sampleErrors: tally.sampleErrors)
         post(path: "diag/offline-probe", body: body)
@@ -330,4 +332,23 @@ enum OfflineProbeReport {
             }
         }
     }
+}
+
+/// The deck's filter state and what is in it, attached to each probe report to
+/// explain a deck counter that disagrees with the probe's available count
+/// (14 shown vs ~187 available, phone 2026-12-12).
+struct ProbeDeckContext: Encodable, Sendable {
+    let orderedCount: Int
+    let visibleCount: Int
+    let currentIndex: Int
+    let hideSorted: Bool
+    let hideScreenshots: Bool
+    let offlineOnly: Bool
+    let loadedOnly: Bool
+    /// Counts among AVAILABLE items only.
+    let availableUnsorted: Int
+    let availableSorted: Int
+    let availableScreenshots: Int
+    let availableVideos: Int
+    let availableUnsortedNonScreenshot: Int
 }
