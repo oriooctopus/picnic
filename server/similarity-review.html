@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Similarity</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141820'/%3E%3Crect x='5' y='9' width='10' height='14' rx='2' fill='%2358c48c'/%3E%3Crect x='17' y='9' width='10' height='14' rx='2' fill='%23e86a6a'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAB6klEQVR4nO3UoQ3CABBAUUoYoaKSARgDhSSMwTiMQZAoxmAgBoCvaAriPXnicuLnhnHaruCT9a8P4H+JgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iCJgyQOkjhI4iBt5lq0v57nWrW8x+nyPnweD8tfMpfd7f79Ep+DJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIImDJA6SOEjiIA3jtP31Dfwpn4MkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgiYMkDpI4SOIgvQCf8wgBJNfptgAAAABJRU5ErkJggg==">
+<style>
+:root{--bg:#0f1218;--panel:#171b24;--line:#2a3040;--text:#e6e9ef;--dim:#8b93a5;--same:#58c48c;--diff:#e86a6a;--acc:#6ea8ff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 -apple-system,system-ui,sans-serif}
+body{padding:0 0 env(safe-area-inset-bottom)}
+#top{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select,button{background:#1f2533;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit}
+button{cursor:pointer;touch-action:manipulation}
+button.on{background:var(--acc);color:#07101f;border-color:var(--acc)}
+.tabs{display:flex}.tabs button{border-radius:0}.tabs button:first-child{border-radius:8px 0 0 8px}.tabs button:last-child{border-radius:0 8px 8px 0}
+#count{color:var(--dim);margin-left:auto;font-variant-numeric:tabular-nums}
+#eval{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-variant-numeric:tabular-nums;color:var(--dim)}
+#eval b{color:var(--text);font-weight:600}
+#eval input{width:180px}
+#hist{width:240px;height:44px;background:#0f1218;border:1px solid var(--line);border-radius:6px;cursor:crosshair}
+#err{display:none;background:var(--diff);color:#1a0808;padding:8px 12px;font-weight:600}
+#pair{padding:12px;display:flex;flex-direction:column;align-items:center;gap:10px}
+#imgs{display:flex;gap:10px;width:100%;justify-content:center}
+#imgs div{flex:1 1 0;max-width:640px;border:3px solid transparent;border-radius:10px;background:#000;display:flex;justify-content:center}
+#imgs div.same{border-color:var(--same)}#imgs div.different{border-color:var(--diff)}
+#imgs img{width:100%;height:min(62vh,640px);object-fit:contain;display:block;border-radius:6px}
+#info{font-variant-numeric:tabular-nums;color:var(--text);text-align:center}
+#acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+#acts button{min-width:84px;padding:12px 16px;font-size:16px}
+#acts .d{border-color:var(--diff)}#acts .s{border-color:var(--same)}
+#acts button.cur{outline:2px solid var(--text)}
+#bulk{padding:12px;display:none;flex-wrap:wrap;align-content:flex-start;row-gap:10px;user-select:none;-webkit-user-select:none}
+.cell{display:inline-flex;align-items:stretch}
+.th{width:84px;height:84px;border:3px solid var(--bc);border-radius:8px;overflow:hidden;background:#000;touch-action:none;position:relative}
+.th img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;-webkit-user-drag:none}
+.th.sel{outline:3px solid var(--acc);outline-offset:1px}
+.th .t{position:absolute;left:0;bottom:0;right:0;background:#000a;font-size:10px;text-align:center;color:#ddd}
+.gap{width:16px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.gap i{display:block;height:6px;width:100%;border-radius:3px}
+.gap.same i{background:var(--same)}
+.gap.psame i{border-top:3px dashed var(--same);height:0;opacity:.55}
+.gap.different i{background:var(--diff);width:6px;height:36px}
+.gap.pdiff i{border-left:3px dashed var(--diff);width:0;height:36px;opacity:.55}
+.gap.none{cursor:default;width:22px}
+.gap.none i{width:2px;height:48px;background:var(--line)}
+.gap.last{display:none}
+</style>
+</head>
+<body>
+<div id="err"></div>
+<div id="top">
+  <div class="row">
+    <select id="month"></select>
+    <div class="tabs"><button id="tabPair">Pairs</button><button id="tabBulk">Bulk</button></div>
+    <span id="count"></span>
+  </div>
+  <div id="eval">
+    <input id="thr" type="range" min="0" max="2" step="0.01" value="0.6">
+    <span>t <b id="thrv"></b></span>
+    <span>n <b id="en"></b></span>
+    <span>acc <b id="eacc"></b></span>
+    <span>prec <b id="eprec"></b></span>
+    <span>rec <b id="erec"></b></span>
+    <span>best <b id="ebest"></b></span>
+    <canvas id="hist" width="480" height="88"></canvas>
+  </div>
+</div>
+<div id="pair">
+  <div id="imgs"><div id="la"><img id="ia"></div><div id="lb"><img id="ib"></div></div>
+  <div id="info"></div>
+  <div id="acts">
+    <button class="d" id="bd">Different</button>
+    <button id="bp">Back</button>
+    <button id="bk">Skip</button>
+    <button class="s" id="bs">Same</button>
+  </div>
+</div>
+<div id="bulk"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+const Q = '?token=' + encodeURIComponent(TOKEN);
+const AUTH = { Authorization: 'Bearer ' + TOKEN };
+const S = { month: null, photos: [], pairs: [], pmap: {}, labels: {}, thr: 0.6, mode: 'pair', idx: 0 };
+
+const pk = (a, b) => a + '|' + b;
+const pred = (p) => (p.distance <= S.thr ? 'same' : 'different');
+const fmtT = (iso) => new Date(iso).toTimeString().slice(0, 8);
+const fmtGap = (s) => (s < 120 ? s + 's' : Math.round(s / 60) + 'm');
+
+function err(msg) { const e = $('err'); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
+
+// ---- saving: one request in flight, always sends the whole latest map ----
+let saving = false, dirty = false;
+async function flush() {
+  if (saving) { dirty = true; return; }
+  saving = true; dirty = false;
+  try {
+    const r = await fetch('/similarity/' + S.month + '/labels', {
+      method: 'POST', headers: { ...AUTH, 'Content-Type': 'application/json' }, body: JSON.stringify({ labels: S.labels }),
+    });
+    if (!r.ok) throw new Error('save failed: ' + r.status);
+    if (!dirty) err('');
+  } catch (e) { err(String(e.message || e)); dirty = false; }
+  saving = false;
+  if (dirty) flush();
+}
+function setLabel(key, v) { S.labels[key] = v; }
+function commit() { render(); flush(); }
+
+// ---- load ----
+async function api(path) {
+  const r = await fetch(path, { headers: AUTH });
+  if (!r.ok) throw new Error(path + ': ' + r.status);
+  return r.json();
+}
+async function loadMonth(m) {
+  const d = await api('/similarity/' + m + '/data');
+  S.month = m; S.photos = d.photos; S.pairs = d.pairs; S.labels = d.labels;
+  S.pmap = {}; for (const p of S.pairs) S.pmap[pk(p.a, p.b)] = p;
+  const first = S.pairs.findIndex((p) => !S.labels[pk(p.a, p.b)]);
+  S.idx = first < 0 ? 0 : first;
+  render();
+}
+async function init() {
+  const { months } = await api('/similarity/months');
+  $('month').innerHTML = months.map((m) => `<option>${m}</option>`).join('');
+  if (!months.length) return;
+  $('month').value = months[months.length - 1];
+  await loadMonth($('month').value);
+}
+
+// ---- eval ----
+function labelled() {
+  const out = [];
+  for (const p of S.pairs) { const l = S.labels[pk(p.a, p.b)]; if (l) out.push({ d: p.distance, same: l === 'same' }); }
+  return out;
+}
+function score(rows, t) {
+  let tp = 0, fp = 0, fn = 0, tn = 0;
+  for (const r of rows) {
+    const ps = r.d <= t;
+    if (ps && r.same) tp++; else if (ps) fp++; else if (r.same) fn++; else tn++;
+  }
+  const n = rows.length;
+  return { n, acc: n ? (tp + tn) / n : NaN, prec: tp + fp ? tp / (tp + fp) : NaN, rec: tp + fn ? tp / (tp + fn) : NaN };
+}
+const pct = (x) => (isNaN(x) ? '-' : Math.round(x * 100) + '%');
+function renderEval() {
+  const rows = labelled();
+  const s = score(rows, S.thr);
+  $('thrv').textContent = S.thr.toFixed(2);
+  $('en').textContent = s.n; $('eacc').textContent = pct(s.acc); $('eprec').textContent = pct(s.prec); $('erec').textContent = pct(s.rec);
+  let best = null;
+  if (rows.length) for (let i = 0; i <= 200; i++) { const t = i / 100, a = score(rows, t).acc; if (!best || a > best.a) best = { t, a }; }
+  $('ebest').textContent = best ? best.t.toFixed(2) + ' · ' + pct(best.a) : '-';
+  // histogram: same above the midline, different below, threshold line
+  const c = $('hist'), g = c.getContext('2d'), W = c.width, H = c.height, B = 50;
+  g.clearRect(0, 0, W, H);
+  const hs = new Array(B).fill(0), hd = new Array(B).fill(0);
+  for (const r of rows) (r.same ? hs : hd)[Math.min(B - 1, Math.floor(r.d / 2 * B))]++;
+  const mx = Math.max(1, ...hs, ...hd), bw = W / B, mid = H / 2;
+  for (let i = 0; i < B; i++) {
+    g.fillStyle = '#58c48c'; g.fillRect(i * bw, mid - hs[i] / mx * (mid - 2), bw - 1, hs[i] / mx * (mid - 2));
+    g.fillStyle = '#e86a6a'; g.fillRect(i * bw, mid, bw - 1, hd[i] / mx * (mid - 2));
+  }
+  g.fillStyle = '#2a3040'; g.fillRect(0, mid, W, 1);
+  g.fillStyle = '#6ea8ff'; g.fillRect(S.thr / 2 * W - 1, 0, 2, H);
+}
+
+// ---- pair mode ----
+function renderPair() {
+  const p = S.pairs[S.idx];
+  if (!p) { $('info').textContent = '-'; $('ia').removeAttribute('src'); $('ib').removeAttribute('src'); return; }
+  const th = (k) => '/similarity/' + S.month + '/thumb/' + k + Q;
+  $('ia').src = th(p.a); $('ib').src = th(p.b);
+  const da = S.photos.find((x) => x.key === p.a), db = S.photos.find((x) => x.key === p.b);
+  const l = S.labels[pk(p.a, p.b)] || '';
+  $('la').className = $('lb').className = l;
+  $('info').textContent = `${fmtT(da.date)} → ${fmtT(db.date)} · ${fmtGap(p.gapSeconds)} · d ${p.distance.toFixed(2)} · model: ${pred(p)}`;
+  $('bd').classList.toggle('cur', l === 'different'); $('bs').classList.toggle('cur', l === 'same');
+}
+function labelPair(v) {
+  const p = S.pairs[S.idx]; if (!p) return;
+  setLabel(pk(p.a, p.b), v);
+  if (S.idx < S.pairs.length - 1) S.idx++;
+  commit();
+}
+const prevPair = () => { if (S.idx > 0) S.idx--; render(); };
+const skipPair = () => { if (S.idx < S.pairs.length - 1) S.idx++; render(); };
+
+// ---- bulk mode ----
+function effective(i) { // boundary between photos i and i+1 -> {state, p}
+  const p = S.pmap[pk(S.photos[i].key, S.photos[i + 1].key)];
+  if (!p) return { state: 'none' };
+  const l = S.labels[pk(p.a, p.b)];
+  if (l) return { state: l, p };
+  return { state: 'p' + pred(p), p };
+}
+let drag = null;
+function renderBulk() {
+  const el = $('bulk');
+  let band = 0; const bands = [];
+  for (let i = 0; i < S.photos.length; i++) {
+    bands.push(band);
+    if (i < S.photos.length - 1) { const s = effective(i).state; if (s !== 'same' && s !== 'psame') band++; }
+  }
+  const lo = drag ? Math.min(drag.a, drag.b) : -1, hi = drag ? Math.max(drag.a, drag.b) : -1;
+  el.innerHTML = S.photos.map((ph, i) => {
+    const last = i === S.photos.length - 1;
+    const e = last ? { state: 'none' } : effective(i);
+    return `<div class="cell"><div class="th${i >= lo && i <= hi ? ' sel' : ''}" data-i="${i}" style="--bc:hsl(${(bands[i] * 53) % 360} 55% 55%)">` +
+      `<img src="/similarity/${S.month}/thumb/${ph.key}${Q}" loading="lazy" draggable="false"><div class="t">${fmtT(ph.date)}</div></div>` +
+      `<div class="gap ${e.state}${last ? ' last' : ''}" data-g="${i}"><i></i></div></div>`;
+  }).join('');
+}
+function thumbAt(x, y) { const t = document.elementFromPoint(x, y)?.closest('.th'); return t ? +t.dataset.i : null; }
+$('bulk').addEventListener('pointerdown', (ev) => {
+  const t = ev.target.closest('.th'); if (!t) return;
+  drag = { a: +t.dataset.i, b: +t.dataset.i, id: ev.pointerId };
+  t.setPointerCapture?.(ev.pointerId);
+  ev.preventDefault(); markSel();
+});
+$('bulk').addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  const i = thumbAt(ev.clientX, ev.clientY);
+  if (i !== null && i !== drag.b) { drag.b = i; markSel(); }
+});
+function markSel() {
+  const lo = Math.min(drag.a, drag.b), hi = Math.max(drag.a, drag.b);
+  document.querySelectorAll('#bulk .th').forEach((n) => n.classList.toggle('sel', +n.dataset.i >= lo && +n.dataset.i <= hi));
+}
+function endDrag() {
+  if (!drag) return;
+  const lo = Math.min(drag.a, drag.b), hi = Math.max(drag.a, drag.b);
+  drag = null;
+  if (lo === hi) { render(); return; }
+  const set = (i, v) => { const p = effective(i).p; if (p) setLabel(pk(p.a, p.b), v); };
+  for (let i = lo; i < hi; i++) set(i, 'same');
+  if (lo > 0) set(lo - 1, 'different');
+  if (hi < S.photos.length - 1) set(hi, 'different');
+  commit();
+}
+$('bulk').addEventListener('pointerup', endDrag);
+$('bulk').addEventListener('pointercancel', () => { drag = null; render(); });
+$('bulk').addEventListener('click', (ev) => {
+  const g = ev.target.closest('.gap'); if (!g) return;
+  const e = effective(+g.dataset.g); if (!e.p) return;
+  const cur = e.state.replace(/^p/, '');
+  setLabel(pk(e.p.a, e.p.b), cur === 'same' ? 'different' : 'same');
+  commit();
+});
+
+// ---- chrome ----
+function render() {
+  $('pair').style.display = S.mode === 'pair' ? 'flex' : 'none';
+  $('bulk').style.display = S.mode === 'bulk' ? 'flex' : 'none';
+  $('tabPair').classList.toggle('on', S.mode === 'pair'); $('tabBulk').classList.toggle('on', S.mode === 'bulk');
+  const done = S.pairs.filter((p) => S.labels[pk(p.a, p.b)]).length;
+  $('count').textContent = `${done} / ${S.pairs.length} labelled`;
+  if (S.mode === 'pair') renderPair(); else renderBulk();
+  renderEval();
+}
+const setMode = (m) => { S.mode = m; render(); };
+$('tabPair').onclick = () => setMode('pair'); $('tabBulk').onclick = () => setMode('bulk');
+$('month').onchange = () => loadMonth($('month').value);
+$('thr').oninput = () => { S.thr = +$('thr').value; render(); };
+$('hist').onclick = (ev) => { const r = $('hist').getBoundingClientRect(); S.thr = Math.round((ev.clientX - r.left) / r.width * 200) / 100; $('thr').value = S.thr; render(); };
+$('bd').onclick = () => labelPair('different'); $('bs').onclick = () => labelPair('same');
+$('bp').onclick = prevPair; $('bk').onclick = skipPair;
+window.addEventListener('keydown', (ev) => {
+  if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key === 'b' || ev.key === 'B') { setMode(S.mode === 'pair' ? 'bulk' : 'pair'); return; }
+  if (S.mode !== 'pair') return;
+  const act = { ArrowLeft: () => labelPair('different'), ArrowRight: () => labelPair('same'), ArrowUp: prevPair, Backspace: prevPair, ArrowDown: skipPair }[ev.key];
+  if (!act) return;
+  ev.preventDefault(); act();
+});
+init().catch((e) => err(String(e.message || e)));
+</script>
+</body>
+</html>

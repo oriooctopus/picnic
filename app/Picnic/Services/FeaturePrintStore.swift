@@ -74,7 +74,7 @@ final class FeaturePrintStore: @unchecked Sendable {
         lock.unlock()
         if known || Task.isCancelled { return }
 
-        let file = directory.appendingPathComponent(Self.fileName(for: id))
+        let file = directory.appendingPathComponent(Self.hashedKey(for: id))
         if let data = try? Data(contentsOf: file),
            let print = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data) {
             store(print, for: id)
@@ -101,16 +101,24 @@ final class FeaturePrintStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// localIdentifiers contain "/" so they can't be file names as-is.
-    private static func fileName(for id: String) -> String {
+    /// localIdentifiers contain "/" so they can't be file names as-is; the same
+    /// hash is the photo key in the similarity upload.
+    static func hashedKey(for id: String) -> String {
         SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 
-/// Fire-and-forget POST of a month's adjacent-pair distances to
-/// /diag/compare-distances, so `GroupingService.similarityThreshold` can be
-/// tuned from real data. Dates and distances only: no images, no identifiers.
+/// Fire-and-forget upload of a month's photos (small local thumbnails, keyed by
+/// a hash of the localIdentifier) and adjacent-pair feature-print distances to
+/// /similarity/upload, where Oliver labels pairs same/different so
+/// `GroupingService.similarityThreshold` can be calibrated against ground truth.
 enum CompareDistanceReport {
+    private struct Photo: Encodable {
+        let key: String
+        let date: String
+        let thumb: String
+    }
+
     private struct Pair: Encodable {
         let a: String
         let b: String
@@ -120,33 +128,47 @@ enum CompareDistanceReport {
 
     private struct Body: Encodable {
         let month: String
+        let photos: [Photo]
         let pairs: [Pair]
     }
 
+    private static let thumbSize = CGSize(width: 320, height: 320)
+
     @MainActor
     static func send(monthKey: String, assets: [PHAsset]) {
-        let dated = assets.compactMap { a in a.creationDate.map { (id: a.localIdentifier, date: $0) } }
+        let dated = assets.compactMap { a in a.creationDate.map { (asset: a, date: $0) } }
             .sorted { $0.date < $1.date }
-        let iso = ISO8601DateFormatter()
-        var pairs: [Pair] = []
-        for (prev, cur) in zip(dated, dated.dropFirst()) {
-            let gap = cur.date.timeIntervalSince(prev.date)
-            guard gap <= GroupingService.maxGapSeconds, Calendar.current.isDate(prev.date, inSameDayAs: cur.date),
-                  let d = FeaturePrintStore.shared.cachedDistance(prev.id, cur.id) else { continue }
-            pairs.append(Pair(a: iso.string(from: prev.date), b: iso.string(from: cur.date), gapSeconds: Int(gap), distance: d))
-        }
-        guard !pairs.isEmpty else { return }
-        let body = Body(month: monthKey, pairs: pairs)
+        guard dated.count > 1 else { return }
         Task.detached {
-            var request = URLRequest(url: Config.mirrorQueueURL.deletingLastPathComponent().appendingPathComponent("diag/compare-distances"))
+            let iso = ISO8601DateFormatter()
+            var photos: [Photo] = []
+            for item in dated {
+                guard let image = await ThumbnailLoader.localThumbnail(for: item.asset, targetSize: thumbSize),
+                      let jpeg = image.jpegData(compressionQuality: 0.6) else { continue }
+                photos.append(Photo(key: FeaturePrintStore.hashedKey(for: item.asset.localIdentifier),
+                                    date: iso.string(from: item.date),
+                                    thumb: jpeg.base64EncodedString()))
+            }
+            var pairs: [Pair] = []
+            for (prev, cur) in zip(dated, dated.dropFirst()) {
+                let gap = cur.date.timeIntervalSince(prev.date)
+                let aID = prev.asset.localIdentifier, bID = cur.asset.localIdentifier
+                guard gap <= GroupingService.maxGapSeconds, Calendar.current.isDate(prev.date, inSameDayAs: cur.date),
+                      let d = FeaturePrintStore.shared.cachedDistance(aID, bID) else { continue }
+                pairs.append(Pair(a: FeaturePrintStore.hashedKey(for: aID), b: FeaturePrintStore.hashedKey(for: bID),
+                                  gapSeconds: Int(gap), distance: d))
+            }
+            guard !pairs.isEmpty else { return }
+            var request = URLRequest(url: Config.mirrorQueueURL.deletingLastPathComponent().appendingPathComponent("similarity/upload"))
             request.httpMethod = "POST"
-            request.timeoutInterval = Config.requestTimeout
+            request.timeoutInterval = 60
             request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             do {
-                request.httpBody = try JSONEncoder().encode(body)
+                request.httpBody = try JSONEncoder().encode(Body(month: monthKey, photos: photos, pairs: pairs))
                 _ = try await URLSession.shared.data(for: request)
             } catch {
-                NSLog("compare-distances report failed: \(error)")
+                NSLog("similarity upload failed: \(error)")
             }
         }
     }

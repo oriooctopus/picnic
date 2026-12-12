@@ -12,6 +12,7 @@ import { ReconcileStore, sectionForCameraModel } from './lib/reconcile.mjs';
 import { AlbumStore, ID_RE, defaultAlbumsDir } from './lib/album.mjs';
 import { SuperappUploads, RESOLVE_ACTIONS } from './lib/superapp-uploads.mjs';
 import { probeDurationSec } from './lib/video-trim.mjs';
+import { SimilarityStore, MONTH_RE, KEY_RE } from './lib/similarity.mjs';
 
 // NOTE: SPEC.md / task instructions said 8306, but ~/.claude/rules/ports.md
 // already has 8306 assigned to another local service (verified live and
@@ -42,6 +43,13 @@ const MAX_REPLACE_BYTES = 4 * 1024 * 1024 * 1024;
 const SUPERAPP_UPLOADS_PATH = process.env.PICNIC_SUPERAPP_UPLOADS_PATH || join(homedir(), '.config/assistant/location/superapp-uploads.jsonl');
 const SUPERAPP_RESOLUTIONS_PATH = process.env.PICNIC_SUPERAPP_RESOLUTIONS_PATH || join(homedir(), '.local/share/picnic/superapp-resolutions.jsonl');
 const superappUploads = new SuperappUploads(SUPERAPP_UPLOADS_PATH, SUPERAPP_RESOLUTIONS_PATH);
+
+// Compare-grouping ground truth: month uploads from the app (photos + thumbs +
+// adjacent-pair distances) and Oliver's same/different labels. Resolved per
+// request so tests can set the env late.
+const similarityStore = () => new SimilarityStore(process.env.PICNIC_SIMILARITY_DIR || join(homedir(), '.local/share/picnic/similarity'));
+const SIMILARITY_HTML_PATH = join(dirname(fileURLToPath(import.meta.url)), 'similarity-review.html');
+const MAX_SIMILARITY_UPLOAD_BYTES = 40 * 1024 * 1024;
 
 const queue = new JobQueue(QUEUE_PATH);
 // Created eagerly (mirrors JobQueue's own directory bootstrap) so the first
@@ -111,12 +119,12 @@ function decodeThumbnail(base64) {
 // is the thing that actually rejects oversized thumbnails, not this one.
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let data = '';
     req.on('data', (chunk) => {
       data += chunk;
-      if (data.length > MAX_REQUEST_BODY_BYTES) req.destroy();
+      if (data.length > maxBytes) req.destroy();
     });
     req.on('end', () => {
       if (!data) return resolve({});
@@ -648,6 +656,54 @@ export function createApp({
         }
         const job = queue.update(id, { status: 'not_in_google', error: null, closedReason: body.reason.trim() });
         return send(res, 200, { job });
+      }
+
+      // ----- Compare-similarity ground-truth routes -------------------------
+      // month / key are validated (MONTH_RE / KEY_RE) before any path join.
+      if (req.method === 'POST' && url.pathname === '/similarity/upload') {
+        if (!requireAuth(req, res)) return;
+        const body = await readJsonBody(req, MAX_SIMILARITY_UPLOAD_BYTES);
+        try {
+          return send(res, 200, similarityStore().ingest(body));
+        } catch (e) {
+          return send(res, 400, { error: e.message });
+        }
+      }
+      if (req.method === 'GET' && url.pathname === '/similarity') {
+        if (!requireAuthQueryOrHeader(req, res, url)) return;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(readFileSync(SIMILARITY_HTML_PATH));
+      }
+      if (req.method === 'GET' && url.pathname === '/similarity/months') {
+        if (!requireAuthQueryOrHeader(req, res, url)) return;
+        return send(res, 200, { months: similarityStore().months() });
+      }
+      const simMatch = /^\/similarity\/([^/]+)\/(data|labels|thumb)(?:\/([^/]+))?$/.exec(url.pathname);
+      if (simMatch) {
+        const [, month, sub, key] = simMatch;
+        if (!MONTH_RE.test(month)) return send(res, 404, { error: 'no such month' });
+        const store = similarityStore();
+        if (req.method === 'GET' && sub === 'data' && !key) {
+          if (!requireAuthQueryOrHeader(req, res, url)) return;
+          const data = store.data(month);
+          if (!data) return send(res, 404, { error: 'no such month' });
+          return send(res, 200, data);
+        }
+        if (req.method === 'GET' && sub === 'thumb' && key) {
+          if (!requireAuthQueryOrHeader(req, res, url)) return;
+          if (!KEY_RE.test(key) || !store.hasThumb(month, key)) return send(res, 404, { error: 'no thumbnail' });
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+          return res.end(readFileSync(store.thumbPath(month, key)));
+        }
+        if (req.method === 'POST' && sub === 'labels' && !key) {
+          if (!requireAuth(req, res)) return;
+          const body = await readJsonBody(req);
+          try {
+            return send(res, 200, store.saveLabels(month, body.labels));
+          } catch (e) {
+            return send(res, 400, { error: e.message });
+          }
+        }
       }
 
       const thumbMatch = /^\/thumb\/([^/]+)$/.exec(url.pathname);
