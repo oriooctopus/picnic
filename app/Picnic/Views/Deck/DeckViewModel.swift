@@ -791,6 +791,16 @@ final class DeckViewModel: ObservableObject {
         marks[item.id] == .kept
     }
 
+    /// Drives the filmstrip's red X. Both left-swipe states count: a local
+    /// photo's `.markedForDelete` and a remote album item's `.skipped`. The
+    /// filmstrip used to read `pendingDeleteIDs` alone, which deliberately
+    /// leaves out `.skipped` (it feeds the PhotoKit commit), so every skipped
+    /// Oliver! album photo showed no badge at all (owner's report, Dec 2026).
+    func isRejected(_ item: DeckItem) -> Bool {
+        let state = marks[item.id]
+        return state == .markedForDelete || state == .skipped
+    }
+
     /// `cropUndo`: the crop Save that triggered this keep, if any; it rides
     /// on the undo entry so `undo()`'s caller can revert the crop too.
     func markKept(cropUndo: CropUndo? = nil) {

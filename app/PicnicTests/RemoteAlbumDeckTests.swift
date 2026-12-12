@@ -332,6 +332,24 @@ final class RemoteAlbumDeckTests: XCTestCase {
         XCTAssertEqual(rig.viewModel.remoteCounts?.keep, 1, "counter must move back after an offline undo")
     }
 
+    /// Filmstrip badges in the remote deck: a skipped item gets the red X
+    /// and a kept one the check, exactly like a local deck's marks. A remote
+    /// skip is `.skipped`, never `.markedForDelete`, and the X used to read
+    /// only the latter, so skipped Oliver! album photos showed no badge.
+    func testFilmstripBadgesSkippedAndKeptRemoteItems() async throws {
+        let rig = try await makeRig()
+        let skipped = try XCTUnwrap(rig.viewModel.currentItem)
+        rig.viewModel.markForDelete()
+        let kept = try XCTUnwrap(rig.viewModel.currentItem)
+        XCTAssertNotEqual(kept.id, skipped.id, "sanity: the skip advanced")
+        rig.viewModel.markKept()
+
+        XCTAssertTrue(rig.viewModel.isRejected(skipped), "a remote skip must show the filmstrip X")
+        XCTAssertFalse(rig.viewModel.isKept(skipped))
+        XCTAssertTrue(rig.viewModel.isKept(kept), "a remote keep must show the filmstrip check")
+        XCTAssertFalse(rig.viewModel.isRejected(kept))
+    }
+
     func testRightSwipeKeepsOnServer() async throws {
         let rig = try await makeRig()
         let swiped = try XCTUnwrap(rig.viewModel.currentItem)

@@ -1187,7 +1187,7 @@ struct DeckView: View {
             FilmstripView(
                 items: viewModel.visibleItems,
                 currentIndex: viewModel.currentIndex,
-                pendingDeleteIDs: viewModel.pendingDeleteIDs,
+                isRejected: { viewModel.isRejected($0) },
                 isKept: { viewModel.isKept($0) }
             ) { index in
                 viewModel.currentIndex = index

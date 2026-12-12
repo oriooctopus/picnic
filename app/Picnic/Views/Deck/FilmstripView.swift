@@ -4,7 +4,7 @@ import Photos
 struct FilmstripView: View {
     let items: [DeckItem]
     let currentIndex: Int
-    let pendingDeleteIDs: Set<String>
+    let isRejected: (DeckItem) -> Bool
     let isKept: (DeckItem) -> Bool
     let onSelect: (Int) -> Void
 
@@ -46,7 +46,7 @@ struct FilmstripView: View {
                         FilmstripThumbnail(
                             item: item,
                             isCurrent: index == currentIndex,
-                            isPendingDelete: pendingDeleteIDs.contains(item.id),
+                            isPendingDelete: isRejected(item),
                             isKept: isKept(item),
                             onTap: { onSelect(index) }
                         )
