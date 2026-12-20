@@ -712,6 +712,37 @@ test('moveToTrash: confirm dialog shown and clicked, followed by the "moved to t
   assert.equal(confirmed, true, 'a genuinely shown-and-clicked dialog followed by the toast must confirm');
 });
 
+test('moveToTrash: a stacked photo shows the "Current photo only" menu instead of the dialog -> picks it, never "All N photos", and confirms', async () => {
+  let menuVisible = false;
+  let toastVisible = false;
+  const clicked = [];
+  const page = {
+    keyboard: { press: async (key) => { if (key === '#') menuVisible = true; } },
+    locator: (selector) => ({
+      first: () => ({
+        isVisible: async () => {
+          if (/menuitem/.test(selector)) return menuVisible;
+          if (/moved to \(trash\|bin\)/i.test(selector)) return toastVisible;
+          return false; // no "Move to trash" dialog button for a stacked photo
+        },
+        click: async () => {
+          clicked.push(selector);
+          if (/Current photo only/.test(selector)) { menuVisible = false; toastVisible = true; }
+        },
+      }),
+      all: async () => [],
+    }),
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    mouse: { click: async () => {} },
+    evaluate: async () => ({ detailsAndFile: [], dimsAndFile: [], fileOnly: [] }),
+  };
+
+  const { confirmed } = await moveToTrash(page, 'ORIGINAL PANEL TEXT');
+
+  assert.equal(confirmed, true);
+  assert.deepEqual(clicked.filter((s) => /menuitem/.test(s)), ['[role=menu] [role=menuitem][aria-label="Current photo only"]']);
+});
+
 // ROUND 5 (2026-09-25 live finding): a live run's confirm-dialog click
 // threw "element was detached from the DOM, retrying" with NO explicit
 // timeout (Playwright's 30s default), hanging uncaught out of moveToTrash

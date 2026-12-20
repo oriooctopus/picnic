@@ -1142,8 +1142,15 @@ export async function moveToTrash(page, panelTextBefore, { matchedUrl, expectedF
     const labels = ['Move to trash', 'Delete', 'Move to bin'];
     const scoped = page.locator(labels.map((l) => `[role=dialog] button:has-text("${l}")`).join(', ')).first();
     const bare = page.locator(labels.map((l) => `button:has-text("${l}")`).join(', ')).first();
+    // A photo in one of Google's auto-stacks (similar screenshots, bursts)
+    // gets a "Delete" MENU instead of the dialog: "All N photos" / "Current
+    // photo only". Picking "Current photo only" trashes just the matched
+    // photo with no further confirm (live 2026-12-20; before this, every
+    // stacked photo came back needs_review -- 133 of November's 301).
+    const stackOnly = page.locator('[role=menu] [role=menuitem][aria-label="Current photo only"]').first();
     const deadline = Date.now() + (FAST_DELAYS ? 20 : 3000);
     while (Date.now() < deadline) {
+      if (await stackOnly.isVisible().catch(() => false)) return stackOnly;
       if (await scoped.isVisible().catch(() => false)) return scoped;
       if (await bare.isVisible().catch(() => false)) return bare;
       await pollDelay();
