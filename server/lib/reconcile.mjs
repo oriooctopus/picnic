@@ -240,7 +240,22 @@ export class ReconcileStore {
 
   saveManifest(month, assets) {
     mkdirSync(this.monthDir(month), { recursive: true });
+    rmSync(this.removalPath(month), { force: true });
     writeFileSync(this.manifestPath(month), JSON.stringify(assets));
+  }
+
+  removalPath(month) {
+    return join(this.monthDir(month), 'applied-removal.json');
+  }
+
+  /** The confirm whose phone removals are already applied to the current manifest, if any. */
+  loadRemoval(month) {
+    const p = this.removalPath(month);
+    return existsSync(p) ? readFileSync(p, 'utf8') : null;
+  }
+
+  saveRemoval(month, key) {
+    writeFileSync(this.removalPath(month), key);
   }
 
   /** null when no manifest has been saved for this month yet. */

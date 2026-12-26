@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, appendFileSync, existsSync, mkdirSync, writeFileSync, truncateSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 // not_in_google: a human verified the photo is absent from the Google Photos
@@ -23,6 +23,16 @@ export function replaceJobId(clientId) {
 
 export const isReplaceJob = (job) => job.kind === 'replace';
 
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch (e) {
+    if (e instanceof SyntaxError) return false;
+    throw e;
+  }
+}
+
 /**
  * Append-only JSONL job store. Each line is a full job snapshot; the latest
  * line for a given id is that job's current state. Nothing is ever mutated
@@ -34,6 +44,29 @@ export class JobQueue {
     const dir = dirname(filePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     if (!existsSync(filePath)) writeFileSync(filePath, '');
+    this.repairTail();
+  }
+
+  /**
+   * A crash mid-append can leave a last line with no newline. A complete job is
+   * kept (newline added); a torn one is copied aside and cut off, so the next
+   * append starts on its own line.
+   */
+  repairTail() {
+    const raw = readFileSync(this.filePath);
+    if (raw.length === 0 || raw.at(-1) === 0x0a) return;
+    const cut = raw.lastIndexOf(0x0a) + 1;
+    const tail = raw.subarray(cut);
+    if (isJson(tail.toString('utf8'))) {
+      appendFileSync(this.filePath, '\n');
+      return;
+    }
+    const aside = `${this.filePath}.torn-${Date.now()}`;
+    writeFileSync(aside, tail);
+    // The worker appends to the same file: never cut bytes this read didn't see.
+    if (statSync(this.filePath).size !== raw.length) return;
+    truncateSync(this.filePath, cut);
+    console.error(`[queue] torn last line in ${this.filePath} moved to ${aside}`);
   }
 
   /** Load all jobs, folded down to latest-state-per-id, in first-seen order. */
@@ -41,9 +74,11 @@ export class JobQueue {
     const raw = readFileSync(this.filePath, 'utf8');
     const order = [];
     const byId = new Map();
-    for (const line of raw.split('\n')) {
+    const split = raw.split('\n');
+    for (const [i, line] of split.entries()) {
       const trimmed = line.trim();
-      if (!trimmed) continue;
+      // The last piece is only non-empty when its newline is missing (torn or still being written).
+      if (!trimmed || (i === split.length - 1 && !isJson(trimmed))) continue;
       const job = JSON.parse(trimmed);
       if (!byId.has(job.id)) order.push(job.id);
       byId.set(job.id, job);
@@ -57,6 +92,7 @@ export class JobQueue {
 
   /** Append a job snapshot (create or update) as a new line. */
   append(job) {
+    this.repairTail();
     appendFileSync(this.filePath, JSON.stringify(job) + '\n');
     return job;
   }

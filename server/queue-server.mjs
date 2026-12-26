@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,6 +123,16 @@ function decodeThumbnail(base64) {
 // is the thing that actually rejects oversized thumbnails, not this one.
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 
+/** JSON.parse for a REQUEST body: the client's mistake is a 400. Server files keep parsing to a 500. */
+function parseBody(text) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    e.status = 400;
+    throw e;
+  }
+}
+
 function readJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     // utf8 decoding on the stream, not per chunk: `data += chunk` on raw
@@ -148,7 +159,7 @@ function readJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
     req.on('end', () => {
       if (!data) return resolve({});
       try {
-        resolve(JSON.parse(data));
+        resolve(parseBody(data));
       } catch (e) {
         reject(e);
       }
@@ -436,10 +447,21 @@ export function createApp({
   autoDrain = NOOP_AUTO_DRAIN,
   spawnReconcile = spawnReconcileWorker,
   isReconcileScanRunning = isReconcileScanRunningDefault,
+  requestTimeoutMs = 5 * 60_000,
+  uploadTimeoutMs = 6 * 60 * 60_000,
+  uploadIdleTimeoutMs = 10 * 60_000,
 } = {}) {
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host}`);
+
+      // server.requestTimeout has to be long enough for a big /replace upload on
+      // a slow link, so every other request gets the ordinary limit here.
+      if (!(req.method === 'POST' && url.pathname === '/replace' && checkBearerAuth(req, loadToken(TOKEN_PATH)))) {
+        const timer = setTimeout(() => { if (!req.complete) req.socket.destroy(); }, requestTimeoutMs);
+        req.once('close', () => clearTimeout(timer));
+        req.once('end', () => clearTimeout(timer));
+      }
 
       if (req.method === 'GET' && url.pathname === '/health') {
         return send(res, 200, { ok: true });
@@ -464,7 +486,7 @@ export function createApp({
           if (size > 1_000_000) return send(res, 413, { error: 'report too large' });
           chunks.push(c);
         }
-        const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const report = parseBody(Buffer.concat(chunks).toString('utf8'));
         mkdirSync(replaceDir(), { recursive: true });
         writeFileSync(file, JSON.stringify({ receivedAt: new Date().toISOString(), report }, null, 1));
         return send(res, 200, { ok: true });
@@ -488,7 +510,7 @@ export function createApp({
           if (size > 1_000_000) return send(res, 413, { error: 'report too large' });
           chunks.push(c);
         }
-        const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const report = parseBody(Buffer.concat(chunks).toString('utf8'));
         mkdirSync(replaceDir(), { recursive: true });
         writeFileSync(file, JSON.stringify({ receivedAt: new Date().toISOString(), report }, null, 1));
         return send(res, 200, { ok: true });
@@ -528,10 +550,22 @@ export function createApp({
         const dir = replaceDir();
         mkdirSync(dir, { recursive: true });
         const finalPath = join(dir, `${jobId}.mov`);
-        const partPath = `${finalPath}.part`;
+        // Own part file per request: a stalled earlier attempt must not share one with its retry.
+        const partPath = `${finalPath}.${randomUUID()}.part`;
         let received = 0;
         req.on('data', (chunk) => { received += chunk.length; });
-        await pipeline(req, createWriteStream(partPath));
+        const { socket } = req;
+        const cutStalled = () => socket.destroy();
+        socket.setTimeout(uploadIdleTimeoutMs, cutStalled);
+        try {
+          await pipeline(req, createWriteStream(partPath));
+        } catch (err) {
+          rmSync(partPath, { force: true });
+          throw err;
+        } finally {
+          socket.setTimeout(0);
+          socket.off('timeout', cutStalled);
+        }
         if (received !== declaredBytes) {
           rmSync(partPath, { force: true });
           return send(res, 400, { error: `received ${received} bytes, content-length said ${declaredBytes}` });
@@ -1038,7 +1072,13 @@ export function createApp({
         // All validation is done; everything below mutates.
         if (phoneGone.size > 0) {
           const manifest = reconcile.loadManifest(month) ?? [];
-          reconcile.saveManifest(month, manifest.filter((_, i) => !phoneGone.has(i)));
+          // A re-sent confirm carries indexes into the manifest as it was BEFORE
+          // the first one; applying them again would drop a different photo.
+          const removal = JSON.stringify([[...ids].sort(), [...phoneGone].sort((a, b) => a - b)]);
+          if (reconcile.loadRemoval(month) !== removal) {
+            reconcile.saveManifest(month, manifest.filter((_, i) => !phoneGone.has(i)));
+            reconcile.saveRemoval(month, removal);
+          }
         }
         for (const id of ids) {
           const m = matchedById.get(id);
@@ -1083,6 +1123,8 @@ export function createApp({
       send(res, err?.status ?? 500, { error: String(err && err.message ? err.message : err) });
     }
   });
+  server.requestTimeout = uploadTimeoutMs;
+  return server;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
