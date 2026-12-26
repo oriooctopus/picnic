@@ -141,5 +141,30 @@ final class HuntOfflineTests: XCTestCase {
         XCTAssertEqual(downloader.doneCount, 8, "all 8 stay failed until Retry is tapped on the Download screen")
     }
 
+    /// Keep while the server is unreachable (queued), server comes back, undo:
+    /// the newer undo must be what the server ends up with.
+    func testQueuedKeepDoesNotOverrideALaterUndo() async throws {
+        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+        defer { UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey) }
+        let container = try TestSupport.inMemoryContainer()
+        let client = RemoteAlbumDeckTests.FakeClient()
+        let service = RemoteAlbumService(albumId: client.albumId, client: client,
+                                         storageDirectory: dir.appendingPathComponent("remote"))
+        let viewModel = DeckViewModel(remoteAlbum: service, title: "t",
+                                      sortStore: SortStore(context: container.mainContext))
+        viewModel.isOffline = { false }
+        await viewModel.loadRemote()
+        client.unreachable = true
+        viewModel.markKept()
+        await eventually("swipe queued") { viewModel.remotePendingCount == 1 }
+        client.unreachable = false
+        viewModel.undo()
+        await eventually("outbox empty and undo sent") {
+            viewModel.remotePendingCount == 0 && client.posted.contains { $0.decision == nil }
+        }
+        XCTAssertNil(client.posted.last?.decision ?? nil,
+                     "the stale queued keep was sent after the undo: \(client.posted)")
+    }
+
     final class Flag: @unchecked Sendable { var value = false }
 }
