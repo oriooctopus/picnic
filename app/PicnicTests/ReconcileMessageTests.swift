@@ -14,7 +14,7 @@ final class ReconcileMessageTests: XCTestCase {
         override func startLoading() {
             let resp = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocol(self, didLoad: Data(#"{"status":"ready"}"#.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
     }

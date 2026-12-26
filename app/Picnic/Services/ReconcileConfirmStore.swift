@@ -100,10 +100,11 @@ final class ReconcileConfirmStore: ObservableObject {
         } catch {
             job.attemptCount += 1
             job.lastError = "\(error)"
-            if JobRetryPolicy.classify(error) == .permanent {
+            let kind = JobRetryPolicy.classify(error)
+            if kind == .permanent {
                 job.status = "failed"
             } else {
-                job.nextAttemptAt = now().addingTimeInterval(JobRetryPolicy.backoff(attempt: job.attemptCount))
+                job.nextAttemptAt = JobRetryPolicy.retryDate(after: kind, attempt: job.attemptCount, now: now())
             }
             try? context.save()
             refreshFailedCount()

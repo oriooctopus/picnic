@@ -23,8 +23,8 @@ enum SuperappUploadsClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["ids": ids, "action": action.rawValue])
-        let (_, response) = try await URLSession.shared.data(for: request)
-        try check(response)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try MirrorClient.requireReceipt(data, response, key: "resolved")
     }
 
     private static func check(_ response: URLResponse) throws {

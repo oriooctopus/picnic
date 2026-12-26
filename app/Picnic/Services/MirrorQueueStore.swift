@@ -336,7 +336,7 @@ final class MirrorQueueStore: ObservableObject {
                 if kind == .permanent {
                     job.status = "failed"
                 } else {
-                    job.nextAttemptAt = now().addingTimeInterval(JobRetryPolicy.backoff(attempt: job.attemptCount))
+                    job.nextAttemptAt = JobRetryPolicy.retryDate(after: kind, attempt: job.attemptCount, now: now())
                 }
                 // Offline/timeout: every remaining job would fail the same way
                 // (and each costs a full request timeout), so end the pass.

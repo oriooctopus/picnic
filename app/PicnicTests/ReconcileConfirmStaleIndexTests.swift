@@ -7,7 +7,7 @@ import SwiftData
 @MainActor
 final class ReconcileConfirmStaleIndexTests: XCTestCase {
 
-    /// Answers every request 200 {} so load()'s manifest POST succeeds with no server.
+    /// Answers every request 200 {"status":"ready"} so load()'s manifest POST succeeds with no server.
     final class OKProtocol: URLProtocol {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -15,7 +15,7 @@ final class ReconcileConfirmStaleIndexTests: XCTestCase {
         override func startLoading() {
             let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocol(self, didLoad: Data(#"{"status":"ready"}"#.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
     }

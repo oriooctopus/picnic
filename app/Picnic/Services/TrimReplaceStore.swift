@@ -54,6 +54,8 @@ final class TrimReplaceStore: ObservableObject {
     private let upload: (TrimReplaceEntry, URL) async throws -> Void
     private let now: () -> Date
     private var isDraining = false
+    private var rerunRequested = false
+    private var rerunIgnoresBackoff = false
 
     nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -137,10 +139,23 @@ final class TrimReplaceStore: ObservableObject {
         Task { await drain() }
     }
 
+    /// Single-flight: a request made during a pass (a trim queued while another
+    /// uploads) runs one more pass instead of being dropped.
     func drain(ignoreBackoff: Bool = false) async {
+        rerunRequested = true
+        rerunIgnoresBackoff = rerunIgnoresBackoff || ignoreBackoff
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }
+        while rerunRequested {
+            let ignore = rerunIgnoresBackoff
+            rerunRequested = false
+            rerunIgnoresBackoff = false
+            await drainPass(ignoreBackoff: ignore)
+        }
+    }
+
+    private func drainPass(ignoreBackoff: Bool) async {
         for var entry in entries() where entry.failedReason == nil {
             if !ignoreBackoff, let next = entry.nextAttemptAt, next > now() { continue }
             let file = fileURL(entry.id)
@@ -163,7 +178,7 @@ final class TrimReplaceStore: ObservableObject {
                 if kind == .permanent {
                     entry.failedReason = "\(error)"
                 } else {
-                    entry.nextAttemptAt = now().addingTimeInterval(JobRetryPolicy.backoff(attempt: entry.attemptCount))
+                    entry.nextAttemptAt = JobRetryPolicy.retryDate(after: kind, attempt: entry.attemptCount, now: now())
                 }
                 try? save(entry)
                 // Offline: the rest would fail the same way after a full timeout each.
@@ -281,10 +296,8 @@ enum TrimReplaceClient {
     }
 
     static func upload(entry: TrimReplaceEntry, file: URL) async throws {
-        let (_, response) = try await URLSession.shared.upload(for: request(for: entry), fromFile: file)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw MirrorClientError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
+        let (data, response) = try await URLSession.shared.upload(for: request(for: entry), fromFile: file)
+        try MirrorClient.requireReceipt(data, response, key: "job")
     }
 }
 

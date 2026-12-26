@@ -110,11 +110,8 @@ enum ReconcileClient {
     /// error state rather than silently continuing with stale candidates.
     static func postManifest(month: String, assets: [ReconcileManifestAsset]) async throws {
         let request = try manifestRequest(month: month, assets: assets)
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw MirrorClientError.badStatus(code)
-        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try MirrorClient.requireReceipt(data, response, key: "status")
     }
 
     static func manifestRequest(month: String, assets: [ReconcileManifestAsset]) throws -> URLRequest {

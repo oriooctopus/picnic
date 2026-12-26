@@ -15,6 +15,9 @@ enum ReconcileErrorMessage {
             default: return "The Picnic server refused the request (HTTP \(code))."
             }
         }
+        if case MirrorClientError.notTheServer = error {
+            return "Can't reach the Picnic server: something else on this network answered."
+        }
         if error is DecodingError {
             return "The Picnic server sent a reply this app could not read."
         }

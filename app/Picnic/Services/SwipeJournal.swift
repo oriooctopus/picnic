@@ -264,10 +264,8 @@ final class SwipeJournal {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONEncoder().encode(["events": events])
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw MirrorClientError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try MirrorClient.requireReceipt(data, response, key: "accepted")
     }
 
     /// GET /swipes/latest, for rebuilding an empty store when the local journal is gone too.

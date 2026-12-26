@@ -946,6 +946,14 @@ final class DeckViewModel: ObservableObject {
         remoteSendTail = Task {
             await prior?.value
             do {
+                // An older decision for this item still waits in the outbox
+                // (e.g. a keep, now being undone): replace it there, or it
+                // would be sent after this one.
+                if try remote.pending().contains(where: { $0.mediaKey == remoteItem.mediaKey }) {
+                    queue()
+                    await flushRemotePending()
+                    return
+                }
                 remoteCounts = try await remote.decide(mediaKey: remoteItem.mediaKey, decision)
                 // The server is reachable again: send anything queued earlier.
                 if remotePendingCount > 0 { await flushRemotePending() }

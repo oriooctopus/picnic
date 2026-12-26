@@ -2,10 +2,13 @@ import Foundation
 
 enum MirrorClientError: Error, CustomStringConvertible {
     case badStatus(Int)
+    /// 2xx without the server's JSON: a captive portal or proxy answered.
+    case notTheServer
 
     var description: String {
         switch self {
         case .badStatus(let code): return "mirror server returned HTTP \(code)"
+        case .notTheServer: return "reply did not come from the mirror server"
         }
     }
 }
@@ -27,10 +30,19 @@ struct MirrorQueueStatus: Decodable {
 enum MirrorClient {
     static func post(job: MirrorJobRecord) async throws {
         let request = try request(for: job)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try requireReceipt(data, response, key: "job")
+    }
+
+    /// A write counts as delivered only when OUR server answered: 2xx with its
+    /// JSON reply, which carries `key`. A captive portal's 200 login page is
+    /// not a receipt, and marking it sent would lose the write.
+    static func requireReceipt(_ data: Data, _ response: URLResponse, key: String) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw MirrorClientError.badStatus(code)
+            throw MirrorClientError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
+        }
+        guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any], reply[key] != nil else {
+            throw MirrorClientError.notTheServer
         }
     }
 

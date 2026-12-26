@@ -156,14 +156,24 @@ final class OfflineDownloader: ObservableObject {
         if !manualSelection && state == .idle {
             applyAutoPick()
         }
-        resumeIfInterrupted()
+        resume(retryingFailed: false)
     }
 
-    /// Foreground / launch hook: restart a run the OS interrupted, or kick the pump.
+    /// Foreground / network-back hook: restart a run the OS interrupted, retry
+    /// what failed (usually for lack of a connection), or kick the pump.
     func resumeIfInterrupted() {
+        resume(retryingFailed: true)
+    }
+
+    private func resume(retryingFailed: Bool) {
+        let retry = retryingFailed && !failed.isEmpty
         if state == .running {
+            if retry {
+                failed = []
+                failureReasons = [:]
+            }
             pump()
-        } else if state == .idle && interrupted && !items.isEmpty {
+        } else if state == .idle && (interrupted || retry) && !items.isEmpty {
             start()
         }
     }

@@ -17,6 +17,8 @@ final class DrainCoordinator {
     private let drain: (_ ignoreBackoff: Bool) async -> Void
     private var launchDrainDone = false
     private var lastPathSatisfied: Bool?
+    /// Other work waiting on the network (the offline download).
+    var onRestored: () -> Void = {}
 
     init(drain: @escaping (_ ignoreBackoff: Bool) async -> Void) {
         self.drain = drain
@@ -46,6 +48,7 @@ final class DrainCoordinator {
         let was = lastPathSatisfied
         lastPathSatisfied = satisfied
         guard satisfied, was == false else { return }
+        onRestored()
         await drain(true)
     }
 }

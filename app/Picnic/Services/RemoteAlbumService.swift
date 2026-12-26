@@ -206,6 +206,7 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
         try Self.requireOK(response)
+        try MirrorClient.requireReceipt(data, response, key: "counts")
         return try JSONDecoder().decode(WireDecisionResponse.self, from: data).counts
     }
 
@@ -216,8 +217,9 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONEncoder().encode(trim)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
         try Self.requireOK(response)
+        try MirrorClient.requireReceipt(data, response, key: "trim")
     }
 
     private static func requireOK(_ response: URLResponse) throws {
@@ -238,7 +240,10 @@ struct PendingRemoteDecision: Codable, Equatable {
 /// timeout, tailnet down), as opposed to the server answering with an error
 /// (`RemoteAlbumError.badStatus`). Only the first kind is queued for later:
 /// a server that answered and refused will refuse again.
-func isUnreachable(_ error: Error) -> Bool { error is URLError }
+func isUnreachable(_ error: Error) -> Bool {
+    if case MirrorClientError.notTheServer = error { return true }
+    return error is URLError
+}
 
 /// What DeckViewModel talks to for a remote album.
 ///
@@ -344,7 +349,9 @@ struct RemoteAlbumService {
         -> (counts: RemoteAlbumCounts?, rejected: [(entry: PendingRemoteDecision, message: String)]) {
         var counts: RemoteAlbumCounts?
         var rejected: [(entry: PendingRemoteDecision, message: String)] = []
-        for entry in try pending() {
+        // Re-read every time: a newer decision made during a POST replaces its
+        // entry, and the older one must not be sent after it.
+        while let entry = try pending().first {
             do {
                 counts = try await decide(mediaKey: entry.mediaKey, entry.decision)
             } catch where isUnreachable(error) {
@@ -353,7 +360,7 @@ struct RemoteAlbumService {
                 rejected.append((entry, "Couldn't save \(entry.decision?.rawValue ?? "undo"): \(error)"))
             }
             // Re-read rather than drop the first element: a swipe made while
-            // this POST was in flight may have appended to the file.
+            // this POST was in flight may have changed the file.
             try write(try pending().filter { $0 != entry }, to: pendingFile)
         }
         return (counts, rejected)

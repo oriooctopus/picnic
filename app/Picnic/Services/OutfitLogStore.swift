@@ -329,7 +329,7 @@ final class OutfitLogStore: ObservableObject {
                 if kind == .permanent && job.status == "pending" {
                     job.status = "failed"
                 } else {
-                    job.nextAttemptAt = now().addingTimeInterval(JobRetryPolicy.backoff(attempt: job.attemptCount))
+                    job.nextAttemptAt = JobRetryPolicy.retryDate(after: kind, attempt: job.attemptCount, now: now())
                 }
                 // See MirrorQueueStore.drainPass: offline ends the pass.
                 try? context.save()
