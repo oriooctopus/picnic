@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JobQueue, jobKey } from '../lib/queue.mjs';
+import { findMatchingJob } from '../lib/matcher.mjs';
 
 function withTempQueue(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'picnic-queue-test-'));
@@ -46,6 +47,46 @@ test('enqueue is idempotent on filename+creationDate', () => {
     assert.equal(first.job.id, second.job.id);
     assert.equal(second.created, false);
     assert.equal(queue.loadAll().length, 1);
+  });
+});
+
+const PHOTO = { filename: 'IMG_0001.HEIC', creationDate: '2026-06-15T14:30:00.000Z', pixelWidth: 100, pixelHeight: 200 };
+
+test('a photo restored and deleted again is queued again; re-sends of either delete change nothing', () => {
+  withTempQueue((queue) => {
+    const { job } = queue.enqueue({ ...PHOTO, clientId: 'del-1' });
+    queue.update(job.id, { status: 'trashed', attempts: 1, copiesTrashed: 1, createdAt: '2026-06-16T00:00:00.000Z' });
+    assert.equal(queue.enqueue({ ...PHOTO, clientId: 'del-1' }).job.status, 'trashed', 're-send of the first delete');
+    assert.equal(queue.enqueue(PHOTO).job.status, 'trashed', 'older app without a clientId');
+
+    const again = queue.enqueue({ ...PHOTO, clientId: 'del-2' });
+    assert.equal(again.job.id, job.id);
+    assert.equal(again.job.status, 'queued');
+    assert.notEqual(again.job.createdAt, '2026-06-16T00:00:00.000Z', 'the wait is measured from the new delete');
+
+    queue.update(job.id, { status: 'trashed' });
+    for (const clientId of ['del-1', 'del-2']) assert.equal(queue.enqueue({ ...PHOTO, clientId }).job.status, 'trashed', `late re-send of ${clientId}`);
+  });
+});
+
+test('a job from before clientIds existed is queued again by a new delete', () => {
+  withTempQueue((queue) => {
+    const { job } = queue.enqueue(PHOTO);
+    const { clientIds, ...old } = job;
+    queue.append({ ...old, status: 'not_in_google' });
+    assert.equal(queue.enqueue({ ...PHOTO, clientId: 'del-9' }).job.status, 'queued');
+  });
+});
+
+test('two photos sharing filename and second: one queued job the worker can match, then a later delete re-queues it', () => {
+  withTempQueue((queue) => {
+    const { job } = queue.enqueue({ ...PHOTO, clientId: 'photo-a' });
+    queue.enqueue({ ...PHOTO, clientId: 'photo-b' });
+    const queued = queue.loadAll().filter((j) => j.status === 'queued');
+    assert.deepEqual(queued.map((j) => j.clientIds), [['photo-a', 'photo-b']]);
+    assert.equal(findMatchingJob(queued, { filename: PHOTO.filename })?.id, job.id);
+    queue.update(job.id, { status: 'trashed' });
+    assert.equal(queue.enqueue({ ...PHOTO, clientId: 'photo-c' }).job.status, 'queued');
   });
 });
 

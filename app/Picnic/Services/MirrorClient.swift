@@ -54,6 +54,9 @@ enum MirrorClient {
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
 
         var payload: [String: Any] = [
+            // One id per delete, the same on every re-send: how the server tells
+            // a retry from the same photo being restored and deleted again.
+            "clientId": job.id.uuidString,
             "filename": job.filename,
             "creationDate": job.creationDateISO8601,
             "pixelWidth": job.pixelWidth,

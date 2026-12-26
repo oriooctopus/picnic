@@ -19,6 +19,20 @@ final class OfflineSmallItemsTests: XCTestCase {
         XCTAssertEqual(OutfitUploader().request(for: outfit, jpeg: Data()).timeoutInterval, Config.requestTimeout, "outfit upload")
     }
 
+    /// The server re-queues a photo deleted again only when this id is new, and
+    /// ignores a re-send only when it is the same.
+    func testMirrorPostCarriesTheDeletesOwnIdOnEverySend() throws {
+        let job = MirrorJobRecord(
+            id: UUID(), filename: "A", creationDateISO8601: "2026-01-01T00:00:00Z",
+            pixelWidth: 1, pixelHeight: 1, mediaType: "image", isLivePhoto: false, status: "pending"
+        )
+        for _ in 1...2 {
+            let body = try XCTUnwrap(MirrorClient.request(for: job).httpBody)
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(sent["clientId"] as? String, job.id.uuidString)
+        }
+    }
+
     // MARK: Banner
 
     func testOutfitPendingAloneShowsPendingBanner() {

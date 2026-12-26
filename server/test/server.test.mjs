@@ -111,6 +111,17 @@ test('POST /queue is idempotent on filename+creationDate', async () => {
   assert.equal(secondBody.created, false);
 });
 
+test('POST /queue with a new clientId queues a closed job again; the same clientId does not', async () => {
+  const payload = { filename: 'IMG_2001.HEIC', creationDate: '2026-06-15T14:30:00.000Z', pixelWidth: 4032, pixelHeight: 3024 };
+  const { job } = await (await post('/queue', { ...payload, clientId: 'one' })).json();
+  assert.equal((await post(`/close/${job.id}`, { reason: 'test' })).status, 200);
+  assert.equal((await (await post('/queue', { ...payload, clientId: 'one' })).json()).job.status, 'not_in_google');
+  const again = await post('/queue', { ...payload, clientId: 'two' });
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).job.status, 'queued');
+  assert.equal((await post('/queue', { ...payload, clientId: 7 })).status, 400);
+});
+
 test('POST /queue rejects missing required fields', async () => {
   const res = await post('/queue', { filename: 'IMG_3000.HEIC' });
   assert.equal(res.status, 400);

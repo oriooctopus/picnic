@@ -98,15 +98,30 @@ export class JobQueue {
   }
 
   /**
-   * Idempotent enqueue: if a job with this filename+creationDate key already
-   * exists, return it unchanged (no duplicate). Otherwise append a new
-   * queued job.
+   * Idempotent enqueue, one job per filename+creationDate. `clientId` is the
+   * app's id for ONE delete: the same id again is a re-sent request and changes
+   * nothing, a new id is a new delete (the photo was restored and deleted again,
+   * or a second photo shares the filename and second) and re-queues a finished
+   * job. Without a clientId (older app builds) every repeat counts as a re-send.
+   *
+   * Never a second job for the same photo: with two queued jobs sharing a
+   * filename, the worker's findMatchingJob refuses to guess and trashes neither.
+   * One queued job is enough, since the worker trashes every copy it finds.
    */
-  enqueue({ filename, creationDate, pixelWidth, pixelHeight, mediaType, isLivePhoto }) {
+  enqueue({ filename, creationDate, pixelWidth, pixelHeight, mediaType, isLivePhoto, clientId }) {
     const id = jobKey(filename, creationDate);
     const existing = this.getById(id);
-    if (existing) return { job: existing, created: false };
     const now = new Date().toISOString();
+    if (existing) {
+      const clientIds = existing.clientIds ?? [];
+      if (!clientId || clientIds.includes(clientId)) return { job: existing, created: false };
+      const patch = { clientIds: [...clientIds, clientId] };
+      // createdAt restarts too: the app's backlog banner measures the wait from it.
+      if (existing.status !== 'queued') {
+        Object.assign(patch, { status: 'queued', attempts: 0, comparison: null, error: null, autoDrainRetried: false, createdAt: now });
+      }
+      return { job: this.update(id, patch), created: false };
+    }
     const job = {
       id,
       filename,
@@ -115,6 +130,7 @@ export class JobQueue {
       pixelHeight,
       mediaType: mediaType ?? null,
       isLivePhoto: !!isLivePhoto,
+      clientIds: clientId ? [clientId] : [],
       status: 'queued',
       attempts: 0,
       comparison: null,

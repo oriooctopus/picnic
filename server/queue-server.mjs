@@ -588,9 +588,12 @@ export function createApp({
       if (req.method === 'POST' && url.pathname === '/queue') {
         if (!requireAuth(req, res)) return;
         const body = await readJsonBody(req);
-        const { filename, creationDate, pixelWidth, pixelHeight, mediaType, isLivePhoto, thumbnailBase64 } = body;
+        const { filename, creationDate, pixelWidth, pixelHeight, mediaType, isLivePhoto, thumbnailBase64, clientId } = body;
         if (!filename || !creationDate || !pixelWidth || !pixelHeight) {
           return send(res, 400, { error: 'filename, creationDate, pixelWidth, pixelHeight are required' });
+        }
+        if (clientId !== undefined && (typeof clientId !== 'string' || !clientId)) {
+          return send(res, 400, { error: 'clientId must be a non-empty string' });
         }
         let { job, created } = queue.enqueue({
           filename,
@@ -599,6 +602,7 @@ export function createApp({
           pixelHeight,
           mediaType,
           isLivePhoto,
+          clientId,
         });
         // Fire-and-forget: notifyEnqueued() only (re)schedules a debounced
         // timer, it never awaits a worker run, so this never delays the

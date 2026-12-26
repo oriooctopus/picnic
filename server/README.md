@@ -35,7 +35,8 @@ Job statuses: `queued` -> `trashed` | `needs_review` | `error`.
 ## Endpoints
 
 - `GET /health` — `{ ok: true }`, no auth.
-- `POST /queue` — body `{ filename, creationDate, pixelWidth, pixelHeight, mediaType?, isLivePhoto? }`.
+- `POST /queue` — body `{ filename, creationDate, pixelWidth, pixelHeight, mediaType?, isLivePhoto?, clientId? }`.
+  `clientId` identifies one delete: a new one re-queues a finished job, a repeat is a re-send.
   Returns `201` + `{ job, created: true }` on first insert, `200` +
   `{ job, created: false }` if that filename+creationDate was already queued.
 - `GET /queue?status=<status>&limit=<n>` — `{ counts, total, jobs }`. `status`
