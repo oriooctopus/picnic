@@ -40,8 +40,14 @@ final class NewestFirstTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: DeckViewModel.newestFirstDefaultsKey)
         UserDefaults.standard.removeObject(forKey: DeckViewModel.hideSortedDefaultsKey)
         UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey)
     }
-    override func setUp() { resetDefaults() }
+    override func setUp() {
+        resetDefaults()
+        // On by default, and it hides every remote item until its media is on
+        // the phone, which these fixtures never are.
+        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+    }
     override func tearDown() { resetDefaults() }
 
     private var containers: [ModelContainer] = []
