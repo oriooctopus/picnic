@@ -34,6 +34,23 @@ final class DemoShotsUITests: XCTestCase {
         return false
     }
 
+    private func press(_ key: XCUIKeyboardKey) { app.typeKey(key, modifierFlags: []) }
+
+    private func waitForPosition(_ prefix: String, _ why: String) {
+        let match = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let position = app.staticTexts.matching(identifier: "deck.position").matching(match).firstMatch
+        XCTAssertTrue(position.waitForExistence(timeout: 10), "\(why): expected \(prefix), got \(any("deck.position").label)")
+    }
+
+    private func waitForComparePage(_ index: Int, _ why: String) {
+        let selected = app.descendants(matching: .any).matching(identifier: "compare.thumb.\(index)")
+            .matching(NSPredicate(format: "isSelected == true")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 10), why)
+    }
+
+    /// Position in the deck ("3 OF 32" -> 3).
+    private func position() -> Int { Int(any("deck.position").label.split(separator: " ").first ?? "") ?? -1 }
+
     func testDemoWalk() throws {
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -53,10 +70,27 @@ final class DemoShotsUITests: XCTestCase {
         pill.tap()
         XCTAssertTrue(app.staticTexts["Compare"].waitForExistence(timeout: 10))
         shot("05-compare", delay: 3)
-        // The X is disabled until a photo is sorted; swipe down from the header instead.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)),
-                   withVelocity: .default, thenHoldForDuration: 0.1)
+        // Arrow keys page Compare and leave it, like its swipes.
+        // Left stops at the first photo, so extra presses give a known start.
+        for _ in 0..<6 { press(.leftArrow) }
+        waitForComparePage(0, "left arrow pages back")
+        press(.rightArrow)
+        waitForComparePage(1, "right arrow pages forward")
+        shot("06-compare-after-right-arrow", delay: 1)
+        press(.downArrow)
+        XCTAssertTrue(any("deck.position").waitForExistence(timeout: 10), "down arrow leaves Compare")
+
+        // Back on the deck (this also proves the card took the keyboard back):
+        // right keeps, left marks for deletion, and each moves one photo on.
+        let start = position()
+        XCTAssertGreaterThan(start, 0, "readable deck position")
+        press(.rightArrow)
+        waitForPosition("\(start + 1) OF", "right arrow keeps")
+        XCTAssertFalse(any("deck.pendingCount").exists, "keep marks nothing for deletion")
+        press(.leftArrow)
+        waitForPosition("\(start + 2) OF", "left arrow deletes")
+        XCTAssertEqual(any("deck.pendingCount").label, "1", "left arrow marked one photo")
+        shot("07-deck-after-arrows", delay: 1)
 
         let title = any("deck.title")
         XCTAssertTrue(title.waitForExistence(timeout: 10), "deck title after compare")

@@ -54,6 +54,12 @@ struct CompareView: View {
             bottomBar
         }
         .background(Color.black.ignoresSafeArea())
+        // Arrow keys do what the swipes do: page left/right, down to leave.
+        .background(ArrowKeyCatcher(actions: [
+            UIKeyCommand.inputLeftArrow: { page(by: -1) },
+            UIKeyCommand.inputRightArrow: { page(by: 1) },
+            UIKeyCommand.inputDownArrow: { dismiss() }
+        ]))
         .task { viewModel.loadFileSizes() }
         .onChange(of: viewModel.isResolved) { _, resolved in
             if resolved { dismiss() }
@@ -86,9 +92,12 @@ struct CompareView: View {
     /// dismissing: the confirm button is the only thing that resolves a
     /// group, and silently looping back to photo 1 would make it impossible
     /// to tell a finished pass from a fresh one.
-    private func advancePastMarkedCard() {
-        guard pageIndex < viewModel.group.assets.count - 1 else { return }
-        withAnimation { pageIndex += 1 }
+    private func advancePastMarkedCard() { page(by: 1) }
+
+    /// Stops at both ends, like the pager's own swipe.
+    private func page(by step: Int) {
+        guard viewModel.group.assets.indices.contains(pageIndex + step) else { return }
+        withAnimation { pageIndex += step }
     }
 
     private var header: some View {
@@ -184,6 +193,9 @@ struct CompareView: View {
                         // synchronously — tapping it is a deterministic way to
                         // land on a specific group member's card.
                         .accessibilityIdentifier("compare.thumb.\(index)")
+                        // Says which photo is showing, for VoiceOver and for the
+                        // arrow-key UI test.
+                        .accessibilityAddTraits(index == pageIndex ? .isSelected : [])
                     }
                 }
             }

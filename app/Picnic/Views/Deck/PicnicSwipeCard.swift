@@ -583,6 +583,7 @@ final class PicnicSwipeCard: SwipeCard {
         dragView.layer.removeAllAnimations()
         transform = .identity
         dragView.transform = .identity
+        isKeySwiped = false
         onTranslationChange?(.zero)
     }
 
@@ -591,24 +592,76 @@ final class PicnicSwipeCard: SwipeCard {
     /// (the next photo, after the advance) never re-fires the keep.
     var lastKeepNonce = 0
 
-    /// Programmatic right swipe (the hanger button logs the photo, then keeps
-    /// it). Shuffle's public `swipe(direction:)` plays the same fly-off but
-    /// only reports to its internal delegate, never to the `didSwipe` hook
-    /// below, so `onKeep` has to be called here — same order as `didSwipe`.
-    func forceKeep() {
-        swipe(direction: .right)
-        onKeep?()
+    /// Programmatic right swipe (the hanger button logs the photo, then keeps it).
+    func forceKeep() { commitSwipe(.right) }
+
+    /// Shuffle's public `swipe(direction:)` plays the same fly-off as a finger
+    /// swipe but only reports to its internal delegate, never to the `didSwipe`
+    /// hook below, so the callback has to be called here, same order as `didSwipe`.
+    private func commitSwipe(_ direction: SwipeDirection) {
+        swipe(direction: direction)
+        report(direction)
     }
 
-    override func didSwipe(_ recognizer: UIPanGestureRecognizer, with direction: SwipeDirection) {
-        super.didSwipe(recognizer, with: direction)
-        onTranslationChange?(.zero)
+    private func report(_ direction: SwipeDirection) {
         switch direction {
         case .left: onDelete?()
         case .right: onKeep?()
         case .down: onDismiss?()
         case .up: break
         }
+    }
+
+    // MARK: Arrow keys
+
+    /// True once a key has thrown this card. Key repeat can deliver a second
+    /// press before the next card mounts, which would sort a photo never seen.
+    private var isKeySwiped = false
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    /// Same three directions as the swipe.
+    override var keyCommands: [UIKeyCommand]? {
+        ArrowKeys.commands(
+            [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputDownArrow],
+            action: #selector(handleArrow)
+        )
+    }
+
+    /// Every photo mounts a new card, and closing Compare puts the deck back in
+    /// the window, so this one hook hands the keyboard to the visible card in
+    /// both cases.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { becomeFirstResponder() }
+    }
+
+    @objc private func handleArrow(_ command: UIKeyCommand) {
+        switch command.input {
+        case UIKeyCommand.inputLeftArrow: keySwipe(.left)
+        case UIKeyCommand.inputRightArrow: keySwipe(.right)
+        // No fly-off: leaving the deck can stop at the delete prompt, and a
+        // declined prompt must find the card still in place.
+        case UIKeyCommand.inputDownArrow: onDismiss?()
+        default: break
+        }
+    }
+
+    func keySwipe(_ direction: SwipeDirection) {
+        guard !isKeySwiped else { return }
+        // Mirrors a refused left drag: the card stays and the toast says why.
+        guard swipeDirections.contains(direction) else {
+            onBlockedDelete?()
+            return
+        }
+        isKeySwiped = true
+        commitSwipe(direction)
+    }
+
+    override func didSwipe(_ recognizer: UIPanGestureRecognizer, with direction: SwipeDirection) {
+        super.didSwipe(recognizer, with: direction)
+        onTranslationChange?(.zero)
+        report(direction)
     }
 
     /// A cancelled drag on a delete-blocked card that was reaching for delete (any
