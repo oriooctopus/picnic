@@ -3,6 +3,14 @@ import SwiftData
 @testable import Picnic
 
 enum TestSupport {
+    /// A tiny image to save as a WarmThumbCache copy.
+    static func pixel() -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+    }
+
     static func inMemoryContainer() throws -> ModelContainer {
         try ModelContainer(
             for: PersistenceController.schema,

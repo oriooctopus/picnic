@@ -5,12 +5,20 @@ import Combine
 @testable import Picnic
 
 /// What survives a relaunch: the on-device store, the scanner seeded from it,
-/// eviction, the keeper's `known`, and the background task request.
+/// eviction, the keeper's refill, and the background task request.
 @MainActor
 final class OnDevicePersistenceTests: XCTestCase {
     final class FakeAsset: PHAsset {
         var fakeID = ""
         override var localIdentifier: String { fakeID }
+        override var mediaType: PHAssetMediaType { fakeType }
+        var fakeType = PHAssetMediaType.image
+    }
+
+    /// Saves real copies, the only claim the scanner and keeper take unprobed.
+    private func saveCopies(_ ids: [String]) {
+        for id in ids { XCTAssertGreaterThan(WarmThumbCache.store(TestSupport.pixel(), for: id), 0) }
+        addTeardownBlock { WarmThumbCache.purge(assetIDs: Set(ids)) }
     }
 
     private func asset(_ id: String) -> FakeAsset {
@@ -27,8 +35,6 @@ final class OnDevicePersistenceTests: XCTestCase {
         let month = MonthBucket(year: 2026, month: 1, assets: ids.map(asset))
         scanner.scan(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
         while scanner.isScanning { try? await Task.sleep(nanoseconds: 10_000_000) }
-        // isScanning drops once the unknowns are answered; the quiet re-verify
-        // of stored positives may still be running.
         await scanner.waitForCompletion()
     }
 
@@ -40,9 +46,12 @@ final class OnDevicePersistenceTests: XCTestCase {
         XCTAssertEqual(OnDeviceStore(url: url).ids, ["a", "c"])
     }
 
-    func testScannerSeedsFromStoreBeforeAnyProbe() {
+    /// The grid promised ~150 December photos the deck did not have: it counted
+    /// stored ids whose photo iOS had since evicted.
+    func testScannerCountsOnlyStoredIDsWithACopyBeforeAnyProbe() {
         let store = OnDeviceStore(url: tempURL())
-        store.add(["a", "b"])
+        store.add(["a", "b", "evicted"])
+        saveCopies(["a", "b"])
         let scanner = OfflineMonthScanner(store: store, probe: { _, _ in
             XCTFail("no probe may run before scan")
             return false
@@ -56,18 +65,32 @@ final class OnDevicePersistenceTests: XCTestCase {
         XCTAssertTrue(scanner.showsChecking)
     }
 
-    func testScanProbesUnknownBeforeStoredPositives() async {
+    func testScanProbesEverythingWithoutACopy() async {
         let store = OnDeviceStore(url: tempURL())
-        store.add(["s1", "s2"])
-        let order = LockedList()
+        store.add(["stored", "copied"])
+        store.addNegatives(["staleNegative"])
+        saveCopies(["copied", "staleNegative"])
+        let probed = LockedList()
         let scanner = OfflineMonthScanner(store: store, probe: { asset, _ in
-            order.append(asset.localIdentifier)
-            return true
+            probed.append(asset.localIdentifier)
+            return false
         })
-        // 4 probes run at once, so s1/s2 can only start after n1...n4 all have.
-        await scan(scanner, ids: ["s1", "s2", "n1", "n2", "n3", "n4"])
-        XCTAssertEqual(Set(order.values.prefix(4)), ["n1", "n2", "n3", "n4"])
-        XCTAssertEqual(Set(order.values), ["s1", "s2", "n1", "n2", "n3", "n4"], "stored positives are re-verified")
+        await scan(scanner, ids: ["stored", "copied", "staleNegative", "new"])
+        XCTAssertEqual(Set(probed.values), ["stored", "new"], "a photo with a copy needs no probe")
+        XCTAssertEqual(scanner.availableIDs, ["copied", "staleNegative"])
+        XCTAssertEqual(store.ids, ["copied", "staleNegative"], "a stored id that fails its probe leaves the store")
+    }
+
+    /// A video's saved copy is only its poster.
+    func testVideoPosterDoesNotCountAsOnDevice() async {
+        saveCopies(["clip"])
+        let scanner = OfflineMonthScanner(store: OnDeviceStore(url: tempURL()), probe: { _, _ in false })
+        let clip = asset("clip")
+        clip.fakeType = .video
+        scanner.scan(months: [MonthBucket(year: 2026, month: 1, assets: [clip])],
+                     isMonthSorted: { _ in false }, isUnsorted: { _ in true })
+        await scanner.waitForCompletion()
+        XCTAssertEqual(scanner.availableIDs, [])
     }
 
     func testEvictedStoredPositiveLeavesMemoryAndStore() async {
@@ -149,43 +172,43 @@ final class OnDevicePersistenceTests: XCTestCase {
         XCTAssertEqual(reloaded.negativeIDs, [], "a downloaded photo must not stay stored as a negative")
     }
 
-    func testProgressCoversUnknownsOnlyAndEndsBeforeStoredReverify() async {
+    func testProgressCoversOnlyPhotosWithoutACopy() async {
         let store = OnDeviceStore(url: tempURL())
-        store.add(["s1", "s2"])
-        let gate = Gate()
-        let scanner = OfflineMonthScanner(store: store, probe: { asset, _ in
-            // Stored positives block until released, so the re-verify can't finish first.
-            if asset.localIdentifier.hasPrefix("s") { await gate.wait() }
-            return true
-        })
-        var seen: [(done: Int, total: Int)?] = []
-        let sink = scanner.$progress.sink { seen.append($0) }
+        store.add(["copied"])
+        saveCopies(["copied"])
+        let scanner = OfflineMonthScanner(store: store, probe: { _, _ in true })
+        var totals: [Int] = []
+        let sink = scanner.$progress.sink { if let p = $0 { totals.append(p.total) } }
         defer { sink.cancel() }
-        let unknowns = ["n1", "n2", "n3", "n4", "n5", "n6"]
-        let month = MonthBucket(year: 2026, month: 1, assets: (["s1", "s2"] + unknowns).map(asset))
-        scanner.scan(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true })
-        // Bounded, so a regression (isScanning held until the re-verify ends,
-        // which the gate never lets happen) fails instead of hanging.
-        await waitUntil { !scanner.isScanning }
-        XCTAssertFalse(scanner.isScanning, "isScanning must drop once the unknowns are done, before the stored re-verify")
-        await Task.yield()
-
-        XCTAssertNil(scanner.progress, "progress ends when the unknowns are done")
+        await scan(scanner, ids: ["copied", "n1", "n2"])
+        XCTAssertEqual(Set(totals), [2])
+        XCTAssertNil(scanner.progress)
         XCTAssertFalse(scanner.showsChecking)
-        XCTAssertEqual(scanner.availableIDs.intersection(unknowns), Set(unknowns), "unknown positives are published before the re-verify ends")
-        XCTAssertEqual(seen.compactMap { $0?.total }.max(), unknowns.count, "total counts the unknowns only, not the stored positives")
-        XCTAssertTrue(seen.compactMap { $0 }.allSatisfy { $0.done <= $0.total })
-        await gate.open()
-        await scanner.waitForCompletion()
+        XCTAssertEqual(scanner.availableIDs, ["copied", "n1", "n2"])
     }
 
-    func testKeeperKnownComesFromStore() {
+    /// The other half of the phone bug: the keeper counted stored ids as
+    /// secured, so it reported 300 and never fetched the evicted ones again.
+    func testKeeperRefetchesAStoredPhotoWhoseCopyIsGone() async {
         let store = OnDeviceStore(url: tempURL())
-        store.add(["a"])
-        let keeper = OfflineKeeper(store: store)
-        XCTAssertEqual(keeper.known, ["a"])
-        store.add(["b"])
-        XCTAssertEqual(keeper.known, ["a", "b"])
+        store.add(["copied", "evicted"])
+        saveCopies(["copied"])
+        addTeardownBlock { WarmThumbCache.purge(assetIDs: ["evicted"]) }
+        let probed = LockedList(), downloaded = LockedList()
+        let keeper = OfflineKeeper(store: store, probe: { probed.append($0.localIdentifier); return false }, download: { asset, _ in
+            downloaded.append(asset.localIdentifier)
+            return await DeckPrefetcher.keepCopy(TestSupport.pixel(), for: asset.localIdentifier)
+        })
+        let month = MonthBucket(year: 2026, month: 1, assets: ["copied", "evicted"].map(asset))
+        var reported: [String] = []
+        for _ in 0..<2 {
+            _ = await keeper.runInBackground(months: [month], isMonthSorted: { _ in false }, isUnsorted: { _ in true },
+                                             onAvailable: { reported += $0 })
+        }
+        XCTAssertEqual(probed.values, ["evicted"])
+        XCTAssertEqual(downloaded.values, ["evicted"], "fetched once, then its copy is enough")
+        XCTAssertEqual(reported, ["evicted"])
+        XCTAssertEqual(keeper.availableCount, 2)
     }
 
     func testBackgroundRequestProperties() {
@@ -252,11 +275,4 @@ private final class LockedList: @unchecked Sendable {
     private var items: [String] = []
     func append(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
     var values: [String] { lock.lock(); defer { lock.unlock() }; return items }
-}
-
-/// Holds probes until opened.
-private actor Gate {
-    private var isOpen = false
-    func open() { isOpen = true }
-    func wait() async { while !isOpen { try? await Task.sleep(nanoseconds: 5_000_000) } }
 }

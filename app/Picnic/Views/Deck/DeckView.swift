@@ -173,7 +173,7 @@ struct DeckView: View {
                         // off also keeps the left swipe live: deleteBlocked
                         // would otherwise remove `.left` from the card.
                         showsICloudBadge: !viewModel.isRemote && imageState.showsICloudBadge,
-                        showsDownloading: !viewModel.isRemote && imageState.showsDownloading,
+                        showsDownloading: !viewModel.isRemote && imageState.showsDownloading && !viewModel.offlineOnly,
                         deleteBlocked: !viewModel.isRemote && imageState.deleteBlocked,
                         onBlockedDelete: { showToast(.deleteBlocked, seconds: 3) },
                         onDelete: { viewModel.markForDelete() },
@@ -602,9 +602,13 @@ struct DeckView: View {
             // original that looks no sharper. With it on screen, PhotoKit is
             // asked for local data only (a local original may still upgrade it).
             var hasScreenCopy = false
-            if let cached = WarmThumbCache.image(for: loadingID), Self.pixelCount(cached) > shownPixels() {
-                currentImage = cached
-                currentImageAssetID = loadingID
+            if let cached = WarmThumbCache.image(for: loadingID) {
+                // Only the swap depends on size: a small photo's copy is no
+                // bigger than its peek, but still means the photo is here.
+                if Self.pixelCount(cached) > shownPixels() {
+                    currentImage = cached
+                    currentImageAssetID = loadingID
+                }
                 imageState.beginWithScreenCopy()
                 hasScreenCopy = true
             }
@@ -613,8 +617,12 @@ struct DeckView: View {
             // (DeckCardImagePolicy.replacesShown). The stream ends on the final
             // result, and cancelling this task (the card changed) cancels the
             // PhotoKit request behind it.
+            // Offline-only never asks iCloud: the filter promised the photo is
+            // here, so if the local load has no full image that promise was
+            // stale and the card is dropped below, not left "Downloading".
+            let localOnly = viewModel.offlineOnly
             for await update in ThumbnailLoader.imageUpdates(
-                for: asset, targetSize: ThumbnailLoader.screenPixelSize, networkAllowed: !hasScreenCopy
+                for: asset, targetSize: ThumbnailLoader.screenPixelSize, networkAllowed: !hasScreenCopy && !localOnly
             ) {
                 // A2 gate: only trust this fetch if it's still for the asset
                 // actually on screen — see the doc comment above.
@@ -629,6 +637,9 @@ struct DeckView: View {
             }
             // Cancelled mid-load: the card changed and a new load owns the state.
             if Task.isCancelled { return }
+            // The id check matters: after a card change imageState describes the
+            // new card, and would hide the wrong photo.
+            if localOnly, viewModel.currentItem?.id == loadingID, imageState.quality != .full { viewModel.availability.markMissing(loadingID) }
         }
 
         // The card behind is dimmed and partly covered, so it is fetched at a

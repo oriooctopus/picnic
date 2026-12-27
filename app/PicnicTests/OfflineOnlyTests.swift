@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import Photos
 @testable import Picnic
 
 /// Offline-only mode below the view layer, driven through a REMOTE deck
@@ -61,14 +62,36 @@ final class OfflineOnlyTests: XCTestCase {
 
     private var containers: [ModelContainer] = []
 
-    /// Ids the grid already knows are on the phone show on the first frame of
-    /// an offline-only deck, with no probe and no coalesced wait.
-    func testSeededOnDeviceIDsShowImmediately() async throws {
-        let vm = try await makeDeck(count: 5)
+    /// The phone bug (Dec 2026): the grid's list named photos iOS had evicted,
+    /// and an offline-only deck showed them stuck on "Downloading". Only a seed
+    /// with a copy on disk may show before the probe.
+    func testSeedShowsOnlyPhotosWithACopyOnDisk() {
+        let copied = "seed-copied/L0/001", evicted = "seed-evicted/L0/001"
+        defer { WarmThumbCache.purge(assetIDs: [copied]) }
+        XCTAssertGreaterThan(WarmThumbCache.store(TestSupport.pixel(), for: copied), 0)
+        let availability = LocalAvailability()
+        availability.seed([copied, evicted])
+        XCTAssertTrue(availability.isAvailable(copied))
+        XCTAssertFalse(availability.isAvailable(evicted), "the grid's word alone must not put a photo in the deck")
+    }
+
+    /// A card whose own load finds nothing on the phone leaves the deck.
+    func testMarkMissingRemovesTheCardFromAnOfflineOnlyDeck() async throws {
+        let vm = try await makeDeck(count: 3)
         vm.offlineOnly = true
-        XCTAssertTrue(vm.visibleItems.isEmpty, "nothing known yet")
-        vm.seedAvailable([id(1), id(3)])
-        XCTAssertEqual(vm.visibleItems.map(\.id), [id(1), id(3)])
+        await mark(vm, id(0))
+        await mark(vm, id(1))
+        XCTAssertEqual(vm.visibleItems.map(\.id), [id(0), id(1)])
+        vm.availability.markMissing(id(0))
+        for _ in 0..<200 where vm.visibleItems.count != 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(vm.visibleItems.map(\.id), [id(1)])
+    }
+
+    func testFailedDownloadIsNotComplete() {
+        let image = TestSupport.pixel()
+        XCTAssertTrue(DeckPrefetcher.isCompleteScreenImage(image, [:]))
+        XCTAssertFalse(DeckPrefetcher.isCompleteScreenImage(image, [PHImageErrorKey: NSError(domain: "x", code: 1)]))
+        XCTAssertFalse(DeckPrefetcher.isCompleteScreenImage(image, [PHImageResultIsDegradedKey: true]))
     }
 
     /// `loadedOnly` nil leaves the key unset (the real default: on); the other
@@ -315,7 +338,9 @@ final class DeckAvailabilityCoalesceTests: XCTestCase {
         let notCached = RemoteAlbumItem(albumId: "a", mediaKey: "gone", captureMs: 1, width: 1, height: 1, decision: nil,
                                         thumbnailURL: URL(string: "fixture://gone")!, kind: .photo)
         let availability = LocalAvailability()
+        WarmThumbCache.store(TestSupport.pixel(), for: notCached.id)
         availability.seed([notCached.id])
+        WarmThumbCache.purge(assetIDs: [notCached.id])
         XCTAssertTrue(availability.isAvailable(notCached.id))
         await availability.probe(items: [.remote(notCached)], startIndex: 0)
         XCTAssertFalse(availability.isAvailable(notCached.id), "a seed the probe says is missing must be dropped")

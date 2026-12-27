@@ -8,20 +8,21 @@ import UIKit
 /// Why: full-quality iCloud downloads used to happen only while a deck was
 /// open (`DeckPrefetcher`), so on the phone offline mode settled at 152 photos,
 /// all from the one month being sorted. This walks the months newest-first,
-/// probes each unsorted photo with the same network-off check the deck uses
-/// (`LocalAvailability.probeOne`, warm copies NOT counted), and downloads the
-/// missing ones the way `DeckPrefetcher` does, until `targetCount` are on the
-/// device or the library runs out. Download results are discarded: PhotoKit's
-/// own store is the goal. The pass then pre-renders the deck placeholders
-/// (`WarmThumbCache`) for the newest `warmCount` of them.
+/// counts a photo that has our own copy on disk (`WarmThumbCache`), probes the
+/// others with a network-off request, and downloads the missing ones, until
+/// `targetCount` are on the device or the library runs out. Downloads are saved
+/// as our own copy, and the pass then renders one for the photos that were
+/// already local, so all 300 survive PhotoKit evicting its originals. The saved
+/// id list is deliberately NOT trusted: it kept counting evicted photos, so the
+/// keeper reported 300 with only 150 really usable (phone, 2026-12-27).
 ///
 /// Foreground starts only (`setActive`), 2 requests at a time so it doesn't
 /// fight an open deck's prefetcher, restarted whenever the months change (a
 /// sort moves photos out of the unsorted pool). Leaving the foreground does not
 /// cut a pass off: `beginGracePeriod` asks iOS for its ~30 s of background
 /// time, and `OfflineKeeperBackground`'s BGProcessingTask refills later via
-/// `runInBackground`. Positive answers persist in `OnDeviceStore` (shared with
-/// `OfflineMonthScanner`), so neither a restart nor a relaunch re-probes.
+/// `runInBackground`. A photo with a copy is never probed again, so restarts
+/// and relaunches stay cheap.
 @MainActor
 final class OfflineKeeper: ObservableObject {
     /// The user's ask, verbatim: "we should always have at least 300 full
@@ -34,15 +35,13 @@ final class OfflineKeeper: ObservableObject {
     /// the missing ones to reach the target, so a library with 20k unsorted
     /// photos is never probed past the point where 300 are secured.
     static let batchSize = 50
-    /// Of the secured photos, how many (newest-first) also get their deck
-    /// placeholder pre-rendered into `WarmThumbCache`. The user's ask: "pre-process
-    /// 150 of these photos at a time as part of the ambient offline download."
-    /// Matches the deck's own 150-ahead prefetch window (DeckPrefetcher). Before
-    /// this, placeholders were only rendered while a deck was open, so the first
-    /// cards of a freshly opened month still waited on a PhotoKit decode.
+    /// Of the secured photos, how many (newest-first) get their own copy in
+    /// `WarmThumbCache`: all of them. It was 150, and the other half depended on
+    /// PhotoKit keeping its downloads, which it does not. ~300-500 KB each
+    /// (estimate, see WarmThumbCache), so ~60 MB more than before.
     /// Each pass tops it back up: sorted photos drop out of `candidates` (and
-    /// DeckView purges their files after a day), so the next 150 move in.
-    static let warmCount = 150
+    /// DeckView purges their files after a day), so the next ones move in.
+    static let warmCount = targetCount
 
     /// Unsorted full-quality photos secured so far in the current pass.
     @Published private(set) var availableCount = 0
@@ -52,11 +51,19 @@ final class OfflineKeeper: ObservableObject {
     private let store: OnDeviceStore
     private var graceTask: UIBackgroundTaskIdentifier = .invalid
 
-    /// Photos already known to be on the device; the shared store's ids.
-    var known: Set<String> { store.ids }
+    /// The two PhotoKit calls a pass makes, injectable because a unit test has
+    /// no iCloud library.
+    typealias Probe = @Sendable (PHAsset) async -> Bool
+    typealias Download = @Sendable (PHAsset, KeeperDownloadLog) async -> Bool
+    private let probe: Probe
+    private let download: Download
 
-    init(store: OnDeviceStore) {
+    init(store: OnDeviceStore,
+         probe: @escaping Probe = { await LocalAvailability.probeOne(.local($0), monthIndex: 0, countWarm: false) },
+         download: @escaping Download = { await OfflineKeeper.download($0, log: $1) }) {
         self.store = store
+        self.probe = probe
+        self.download = download
     }
 
     /// Of `ordered` (newest-first candidates probed so far), which ids to
@@ -154,26 +161,31 @@ final class OfflineKeeper: ObservableObject {
             let batch = Array(candidates[index..<min(index + Self.batchSize, candidates.count)])
             index += batch.count
             HangRecorder.shared.mark("keeper.batch \(index)")
-            let knownBefore = known
+            let knownBefore = WarmThumbCache.existing(in: batch.map(\.localIdentifier))
             let unknown = batch.filter { !knownBefore.contains($0.localIdentifier) }
-            let probedOK = await Self.succeeded(in: unknown) { asset in
-                await LocalAvailability.probeOne(.local(asset), monthIndex: 0, countWarm: false)
-            }
+            let probedOK = await Self.succeeded(in: unknown, work: probe)
             for asset in batch {
                 let id = asset.localIdentifier
                 ordered.append(id)
                 if knownBefore.contains(id) || probedOK.contains(id) { available.insert(id) }
             }
             HangRecorder.shared.mark("keeper.probed \(probedOK.count)")
-            store.add(probedOK)
+            store.add(probedOK.union(knownBefore))
             HangRecorder.shared.mark("keeper.stored")
 
             let wanted = Set(Self.idsToDownload(ordered: ordered.filter { !failed.contains($0) },
                                                 available: available, target: Self.targetCount))
             // Nearly full phone: no iCloud downloads (nor warm copies) this pass.
             if !wanted.isEmpty, FreeSpace.isLow(free: FreeSpace.bytes()) { return }
+            // No connection: every download would fail and the pass would go on
+            // to probe the entire library, again on each sort. Stop looking for
+            // more, but still save copies of what was found.
+            if !wanted.isEmpty, !Connectivity.shared.isOnline {
+                availableCount = available.count
+                break
+            }
             let toDownload = batch.filter { wanted.contains($0.localIdentifier) }
-            let downloaded = await Self.succeeded(in: toDownload) { await Self.download($0, log: log) }
+            let downloaded = await Self.succeeded(in: toDownload) { [download] in await download($0, log) }
             var batchTally = KeeperTally()
             for o in log.drain() { batchTally.record(o) }
             if batchTally.requests > 0 { HangRecorder.shared.mark("keeper.dl \(batchTally.compact)") }
@@ -226,11 +238,12 @@ final class OfflineKeeper: ObservableObject {
         return ok
     }
 
-    /// Downloads the screen-size image into PhotoKit's store, exactly the
-    /// request `DeckPrefetcher.start` makes. True only for a complete image.
+    /// Downloads the screen-size image, exactly the request
+    /// `DeckPrefetcher.start` makes, and saves it as our own copy. True only
+    /// once a complete image is on disk.
     private nonisolated static func download(_ asset: PHAsset, log: KeeperDownloadLog) async -> Bool {
         let started = DispatchTime.now().uptimeNanoseconds
-        return await withCheckedContinuation { continuation in
+        let image: UIImage? = await withCheckedContinuation { continuation in
             var didResume = false
             PHImageManager.default().requestImage(
                 for: asset, targetSize: ThumbnailLoader.screenPixelSize, contentMode: .aspectFit,
@@ -247,9 +260,11 @@ final class OfflineKeeper: ObservableObject {
                     inCloud: (info?[PHImageResultIsInCloudKey] as? Bool) == true,
                     error: error,
                     elapsedMs: Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000))
-                continuation.resume(returning: ok)
+                continuation.resume(returning: ok ? image : nil)
             }
         }
+        guard let image else { return false }
+        return await DeckPrefetcher.keepCopy(image, for: asset.localIdentifier)
     }
 }
 

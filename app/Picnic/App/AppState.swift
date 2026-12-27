@@ -95,6 +95,7 @@ final class AppState: ObservableObject {
         }
         // Same persistence story for offline-only mode: left on by one test it
         // would hide every undownloaded item from all later tests' decks.
+        if args.contains("--clear-warm-copies") { WarmThumbCache.removeAll() }
         if args.contains("--reset-offline-only") {
             UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey)
         }

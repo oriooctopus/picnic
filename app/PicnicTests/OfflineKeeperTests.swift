@@ -22,8 +22,8 @@ final class OfflineKeeperTests: XCTestCase {
         XCTAssertEqual(OfflineKeeper.idsToDownload(ordered: ["a", "b", "c"], available: ["b"], target: 300), ["a", "c"])
     }
 
-    func testWarmsNewestOnDevicePhotosUpToOneHundredFifty() {
-        XCTAssertEqual(OfflineKeeper.warmCount, 150)
+    func testWarmsEveryPhotoItSecures() {
+        XCTAssertEqual(OfflineKeeper.warmCount, OfflineKeeper.targetCount)
         // Missing photos are skipped, order is kept, and the limit caps it.
         XCTAssertEqual(OfflineKeeper.idsToWarm(ordered: ["a", "b", "c", "d", "e"], available: ["b", "c", "e"], limit: 2), ["b", "c"])
         let many = (0..<400).map(String.init)

@@ -5,10 +5,10 @@ import UIKit
 /// photos before the user swipes to them, so the on-card load in DeckView is
 /// served from PhotoKit's local store instead of waiting on the network.
 ///
-/// Results are discarded on purpose: holding even the 15-photo old window of
-/// screen-size bitmaps would cost hundreds of MB, and the 150-photo window
-/// (`forwardRadius`) would be far worse. The download into PhotoKit's store is
-/// the whole point, and offline-only mode relies on it staying there.
+/// The bitmap is never held: even the 15-photo old window of screen-size
+/// bitmaps would cost hundreds of MB. It is written to `WarmThumbCache` and
+/// released. Offline-only mode relies on that file; PhotoKit's own store does
+/// not reliably keep what it downloaded.
 /// Same targetSize/contentMode as `ThumbnailLoader.imageUpdates` so the cached
 /// derivative is the one the card asks for.
 ///
@@ -313,10 +313,20 @@ final class DeckPrefetcher {
         return options
     }
 
-    /// Same completeness test as LocalAvailability's probe: a failed or
-    /// degraded result must not unlock the card in offline-only mode.
+    /// A failed or degraded result must not unlock the card in offline-only
+    /// mode. The in-cloud flag is NOT checked, unlike the network-off probe:
+    /// here the network is allowed, and a photo that just came down from iCloud
+    /// may still carry it.
     nonisolated static func isCompleteScreenImage(_ image: UIImage?, _ info: [AnyHashable: Any]?) -> Bool {
-        image != nil && (info?[PHImageResultIsDegradedKey] as? Bool) != true
+        image != nil && (info?[PHImageResultIsDegradedKey] as? Bool) != true && info?[PHImageErrorKey] == nil
+    }
+
+    /// Saves a finished screen download as our own copy; true once it is on
+    /// disk. Every "downloaded for offline" path goes through here, because
+    /// that file is what makes the photo count as offline. nonisolated async so
+    /// the JPEG encode runs off the main thread (PhotoKit calls back on it).
+    nonisolated static func keepCopy(_ image: UIImage, for id: String) async -> Bool {
+        WarmThumbCache.store(image, for: id) > 0
     }
 
     private func start(_ asset: PHAsset) {
@@ -325,12 +335,17 @@ final class DeckPrefetcher {
             for: asset, targetSize: ThumbnailLoader.screenPixelSize, contentMode: .aspectFit, options: Self.screenDownloadOptions()
         ) { [weak self] image, info in
             if (info?[PHImageCancelledKey] as? Bool) == true { return }
-            let complete = Self.isCompleteScreenImage(image, info)
+            let complete = Self.isCompleteScreenImage(image, info) ? image : nil
             Task { @MainActor [weak self] in
-                guard let self, self.inFlight[id] != nil else { return }
+                var kept = false
+                if let complete { kept = await Self.keepCopy(complete, for: id) }
+                guard let self else { return }
+                // Before the in-flight check: the copy exists even if the window
+                // moved on while it was being encoded.
+                if kept { self.onLocalAvailable?(id) }
+                guard self.inFlight[id] != nil else { return }
                 self.inFlight[id] = nil
                 self.done.insert(id)
-                if complete { self.onLocalAvailable?(id) }
                 self.refill()
             }
         }

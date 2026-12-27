@@ -108,7 +108,10 @@ enum ThumbnailLoader {
     /// itself means it can't go stale the next time a card's size changes.
     static var screenPixelSize: CGSize { UIScreen.main.nativeBounds.size }
 
-    static func thumbnail(for asset: PHAsset?, targetSize: CGSize) async -> UIImage? {
+    /// `completeOnly`: nil instead of a failed or low-res stand-in result.
+    /// `warmCache` needs it, because a saved copy is what counts a photo as on
+    /// the phone, so a blurry one would be kept as the finished picture.
+    static func thumbnail(for asset: PHAsset?, targetSize: CGSize, completeOnly: Bool = false) async -> UIImage? {
         guard let asset else { return nil }
         #if DEBUG
         if simulateUndownloaded { return nil }
@@ -121,10 +124,11 @@ enum ThumbnailLoader {
             var didResume = false
             PHImageManager.default().requestImage(
                 for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options
-            ) { image, _ in
+            ) { image, info in
                 guard !didResume else { return }
                 didResume = true
-                continuation.resume(returning: image)
+                let usable = !completeOnly || DeckPrefetcher.isCompleteScreenImage(image, info)
+                continuation.resume(returning: usable ? image : nil)
             }
         }
     }
@@ -296,7 +300,7 @@ enum ThumbnailLoader {
                 while !Task.isCancelled, let asset = iterator.next() {
                     if WarmThumbCache.contains(asset.localIdentifier) { continue }
                     group.addTask(priority: .utility) {
-                        guard let image = await thumbnail(for: asset, targetSize: targetSize) else { return 0 }
+                        guard let image = await thumbnail(for: asset, targetSize: targetSize, completeOnly: true) else { return 0 }
                         return WarmThumbCache.store(image, for: asset.localIdentifier)
                     }
                     return

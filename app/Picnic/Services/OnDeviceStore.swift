@@ -9,7 +9,8 @@ import Foundation
 /// had nothing to start from. Positives only: a negative goes stale the moment
 /// the deck prefetcher downloads the photo, and the positives are the few
 /// hundred that matter. Positives go stale too (iOS "Optimize Storage" evicts
-/// originals), so the scanner re-verifies them each pass and `remove`s losers.
+/// originals), so an id here is a hint, never proof: readers count it only if
+/// `WarmThumbCache.existing` has its file or a probe passes this session.
 ///
 /// Negatives (probed, NOT on the phone) live in a second file. They used to be
 /// in-memory only, so every launch re-probed every negative (thousands). Now a

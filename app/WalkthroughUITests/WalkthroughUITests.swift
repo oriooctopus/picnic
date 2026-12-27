@@ -4482,6 +4482,26 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertFalse(badge.exists, "A card showing its warm screen-width copy must not show the Downloading badge")
     }
 
+    /// The reported bug: "Offline only" on, and the card still said
+    /// "Downloading". The badge must show first (or this proves nothing) and
+    /// go when the filter is turned on.
+    func testOfflineOnlyCardNeverShowsDownloadingBadge() throws {
+        relaunch(withExtraArguments: ["--reset-hide-sorted", "--reset-offline-only", "--reset-sort-state",
+                                      "--clear-warm-copies", "--simulate-icloud-downloading"])
+        openMayDeck()
+        let badge = app.descendants(matching: .any)["deck.downloadingBadge"].firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 10), "The stuck download must show its badge while the filter is off")
+        capture("offline-only-off-downloading")
+        app.buttons["deck.filter"].tap()
+        let toggle = app.descendants(matching: .any)["deck.offlineOnlyToggle"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "on")
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 5), "Offline only must never show Downloading")
+        capture("offline-only-on-no-badge")
+        toggle.tap()  // the setting persists; leave it off for later tests
+    }
+
     /// Pinch on the deck card must zoom the photo. Asserted on pixels by the
     /// workflow/offline diff of 60-pinch-before vs 60-pinch-after, not on frames.
     func test60DeckPinchZoomsPhoto() throws {

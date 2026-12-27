@@ -50,11 +50,41 @@ enum WarmThumbCache {
         FileManager.default.fileExists(atPath: url(for: assetID).path)
     }
 
-    /// Returns the bytes written (0 if the image failed to encode).
+    /// Which of `ids` have a copy on disk right now. This is the one claim of
+    /// "on the phone" that can be trusted without a probe: PhotoKit's own store
+    /// drops downloads silently (phone, 2026-12-20: 256 of the 406 photos the
+    /// saved list called on-device were gone), these files are ours to check.
+    /// Pass photos only: a video's file here is just its poster, not the video.
+    /// Lists the directory once, so asking about a whole library stays cheap.
+    static func existing<S: Sequence>(in ids: S) -> Set<String> where S.Element == String {
+        #if DEBUG
+        // Copies left on the simulator by an earlier test must not undo a
+        // simulated-missing library (probeResult checks these flags first too).
+        if ThumbnailLoader.simulateUndownloaded || ThumbnailLoader.simulatePartiallyDownloaded { return [] }
+        #endif
+        let names = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+        return Set(ids.filter { names.contains(url(for: $0).lastPathComponent) })
+    }
+
+    #if DEBUG
+    /// Test-only: a simulator keeps copies from earlier tests.
+    static func removeAll() {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+    #endif
+
+    /// Returns the bytes written, 0 if the image failed to encode or the write
+    /// failed. Callers count a photo as offline-ready on a non-zero answer, so
+    /// a failed write must not report success.
     @discardableResult
     static func store(_ image: UIImage, for assetID: String) -> Int {
         guard let data = image.jpegData(compressionQuality: 0.8) else { return 0 }
-        try? data.write(to: url(for: assetID), options: .atomic)
+        do { try data.write(to: url(for: assetID), options: .atomic) } catch {
+            print("WarmThumbCache: could not write \(assetID): \(error)")
+            return 0
+        }
         return data.count
     }
 

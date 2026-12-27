@@ -15,7 +15,8 @@ import UIKit
 ///
 /// Unprobed means unavailable. Offline-only mode must never show a card that
 /// turns out blank, so the safe default for "don't know yet" is hidden. A probe answer is final for the deck's lifetime;
-/// a negative one also removes an id that `seed` put in.
+/// a negative one also removes an id that `seed` put in, and `markMissing`
+/// removes one whose card then failed to load.
 ///
 /// Results are cached for the deck's lifetime and never re-asked: a photo the
 /// probe called missing but the card load later downloaded stays "missing"
@@ -54,15 +55,24 @@ final class LocalAvailability {
 
     func isAvailable(_ id: String) -> Bool { availableIDs.contains(id) }
 
-    /// Starts from answers already known elsewhere: the on-device ids the My
-    /// Life grid counts (`OfflineMonthScanner` / `OnDeviceStore` plus finished
-    /// Download-screen items). Not marked probed, so the deck's own pass still
-    /// checks them, and drops any that turn out stale. Without this every deck opened empty and re-probed from
-    /// scratch, so a month the grid listed as offline opened on "No downloaded
+    /// Starts from the ids the My Life grid counts, but shows at once only
+    /// those whose copy is on disk now; the rest wait for the deck's own probe.
+    /// Load-bearing: taking the grid's word for all of them put photos iOS had
+    /// evicted into an offline-only deck, where the card then went to iCloud
+    /// and sat on "Downloading" (phone, 2026-12-07 and 2026-12-27). Seeding
+    /// nothing is no better: a month listed as offline opened on "No downloaded
     /// photos" (phone, 2026-12-06).
     func seed(_ ids: Set<String>) {
         seededIDs.formUnion(ids)
-        availableIDs.formUnion(ids)
+        availableIDs.formUnion(WarmThumbCache.existing(in: ids))
+    }
+
+    /// The card's own network-off load came back without a full image, so an
+    /// earlier "yes" is out of date (evicted since). Hides it like a negative
+    /// probe; a later finished download brings it back via `markAvailable`.
+    func markMissing(_ id: String) {
+        probedIDs.insert(id)
+        if availableIDs.remove(id) != nil { onChange?() }
     }
 
     /// Records a positive answer without probing, e.g. a prefetch that just

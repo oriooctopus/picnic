@@ -15,13 +15,13 @@ import Photos
 ///
 /// Cost: one network-off screen-size request per unsorted photo, 4 at a time,
 /// newest month first so the months at the top of the grid fill in first.
-/// Positives AND negatives persist in `OnDeviceStore`: a launch seeds
-/// `availableIDs` from it so the count shows at once, and trusts the saved
-/// negatives, so a relaunch probes only photos never probed before ("unknown")
-/// rather than every negative again. Stored positives are re-verified quietly
-/// AFTER the unknowns (dropping any iOS has since offloaded); that re-verify
-/// is not part of `progress` and does not keep `isScanning` on, so the UI
-/// reads "done" as soon as the unknowns are answered.
+/// Answers persist in `OnDeviceStore`. A launch counts at once the stored
+/// positives that still have our own copy on disk (`WarmThumbCache`) and trusts
+/// the saved negatives. A stored positive WITHOUT a copy is only a memory of
+/// PhotoKit's store, which evicts silently, so it is probed again like a photo
+/// never seen before and counts only if that passes. Counting it first and
+/// checking later is what made the grid promise ~150 photos the deck did not
+/// have.
 @MainActor
 final class OfflineMonthScanner: ObservableObject {
     /// Probes at once. Matches `LocalAvailability.maxConcurrent`.
@@ -40,8 +40,7 @@ final class OfflineMonthScanner: ObservableObject {
     /// and there is no stored or found count to show yet. Seeded counts are a
     /// real (if slightly stale) answer, so they never wait on the scan.
     @Published private(set) var showsChecking: Bool
-    /// Unknown-photo sweep progress (probed so far / to probe), nil when not
-    /// sweeping unknowns. Re-verifying stored positives is never counted.
+    /// Sweep progress (probed so far / to probe), nil when not sweeping.
     /// Published every `flushEvery` probes, not per probe.
     @Published private(set) var progress: (done: Int, total: Int)?
     /// Bumped per `scan`, so a cancelled pass finishing late can't clear
@@ -71,8 +70,9 @@ final class OfflineMonthScanner: ObservableObject {
          probe: @escaping Probe = OfflineMonthScanner.defaultProbe) {
         self.store = store
         self.probe = probe
-        availableIDs = store.ids
-        showsChecking = store.ids.isEmpty
+        let copied = WarmThumbCache.existing(in: store.ids)
+        availableIDs = copied
+        showsChecking = copied.isEmpty
     }
 
     /// Restarts the pass over `months` (newest first, as the grid lists them),
@@ -114,8 +114,7 @@ final class OfflineMonthScanner: ObservableObject {
         store.add(ids)
     }
 
-    /// Resolves when the current pass, including the quiet re-verify of stored
-    /// positives that runs after `isScanning` turns false, has finished.
+    /// Resolves when the current pass has finished.
     func waitForCompletion() async { await task?.value }
 
     func stop() {
@@ -127,7 +126,7 @@ final class OfflineMonthScanner: ObservableObject {
     private func run(months: [MonthBucket], generation myGeneration: Int,
                      isMonthSorted: (String) -> Bool, isUnsorted: (PHAsset) -> Bool) async {
         defer {
-            finishUnknownPhase(generation: myGeneration)
+            finish(generation: myGeneration)
         }
         // (asset, index in its month): the index only feeds the DEBUG
         // partially-downloaded simulation, which keys off month position.
@@ -142,19 +141,19 @@ final class OfflineMonthScanner: ObservableObject {
         store.remove(sortedAway)
         availableIDs.subtract(sortedAway)
         store.removeNegatives(store.negativeIDs.subtracting(stillUnsorted))
+        // A copy on disk needs no probe, and settles a stale stored negative
+        // (the deck saves copies without telling this scanner).
+        let photos = candidates.lazy.filter { $0.0.mediaType != .video }.map { $0.0.localIdentifier }
+        let copied = WarmThumbCache.existing(in: photos)
+        if !copied.isSubset(of: availableIDs) || !copied.isSubset(of: probedIDs) { markAvailable(Array(copied)) }
         // Trust the saved list: a stored negative is not probed again (a later
-        // download reaches it through `markAvailable`). Unknown photos first
-        // (they fill the grid), then re-verify stored positives, which may
-        // have been offloaded since they were saved.
-        let todo = candidates.filter {
+        // download reaches it through `markAvailable`).
+        let queue = candidates.filter {
             !probedIDs.contains($0.0.localIdentifier) && !store.negativeIDs.contains($0.0.localIdentifier)
         }
-        let unknown = todo.filter { !availableIDs.contains($0.0.localIdentifier) }
-        let unknownIDs = Set(unknown.map { $0.0.localIdentifier })
-        let queue = unknown + todo.filter { availableIDs.contains($0.0.localIdentifier) }
         guard !queue.isEmpty else { return }
         var done = 0
-        if !unknown.isEmpty, generation == myGeneration { progress = (0, unknown.count) }
+        if generation == myGeneration { progress = (0, queue.count) }
         let probe = self.probe
         await withTaskGroup(of: (String, Bool).self) { group in
             var next = 0
@@ -170,27 +169,17 @@ final class OfflineMonthScanner: ObservableObject {
                     if pendingAvailable.count >= Self.flushEvery { flush() }
                 } else if !Task.isCancelled {
                     // (not a probe cut short by cancel, which says nothing)
-                    if availableIDs.contains(id) {
-                        // Offloaded since it was stored.
-                        availableIDs.remove(id)
-                        store.remove([id])
-                    }
+                    // Offloaded since it was stored (both no-ops otherwise).
+                    availableIDs.remove(id)
+                    store.remove([id])
                     pendingNegative.insert(id)
                     // Batched like positives: one file write per probe would
                     // rewrite a multi-thousand-id file thousands of times.
                     if pendingNegative.count >= Self.flushEvery { flush() }
                 }
-                if unknownIDs.contains(id), !Task.isCancelled {
+                if !Task.isCancelled {
                     done += 1
-                    if generation == myGeneration {
-                        if done == unknown.count {
-                            // Unknowns answered: the line reads done even
-                            // though the quiet re-verify continues.
-                            finishUnknownPhase(generation: myGeneration)
-                        } else if done % Self.flushEvery == 0 {
-                            progress = (done, unknown.count)
-                        }
-                    }
+                    if generation == myGeneration, done % Self.flushEvery == 0 { progress = (done, queue.count) }
                 }
                 if !Task.isCancelled, next < queue.count {
                     let (asset, index) = queue[next]
@@ -201,10 +190,10 @@ final class OfflineMonthScanner: ObservableObject {
         }
     }
 
-    /// Ends the unknown-photo phase (idempotent; also the cancel/early-exit
-    /// path): publishes what was found, then clears the spinner and progress.
-    /// Only the latest `scan`'s pass may clear them.
-    private func finishUnknownPhase(generation myGeneration: Int) {
+    /// Ends a pass (also the cancel/early-exit path): publishes what was found,
+    /// then clears the spinner and progress. Only the latest `scan`'s pass may
+    /// clear them.
+    private func finish(generation myGeneration: Int) {
         flush()
         if generation == myGeneration { isScanning = false; showsChecking = false; progress = nil }
     }

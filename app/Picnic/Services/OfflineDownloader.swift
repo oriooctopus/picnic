@@ -533,6 +533,9 @@ final class OfflineDownloader: ObservableObject {
             try await fetchScreen(asset)
         } else {
             try await fetchOriginal(asset)
+            // PhotoKit may evict the original again, so the card's own copy is
+            // saved too (rendered from the original just fetched).
+            try await fetchScreen(asset)
         }
     }
 
@@ -543,9 +546,9 @@ final class OfflineDownloader: ObservableObject {
     }
 
     /// Exactly the request DeckPrefetcher.start makes (shared options and
-    /// completeness test), so a finished download turns the offline probe to "yes".
+    /// completeness test), kept as our own copy so it stays offline-ready.
     private nonisolated static func fetchScreen(_ asset: PHAsset) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let image = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UIImage, Error>) in
             var didResume = false
             PHImageManager.default().requestImage(
                 for: asset, targetSize: ThumbnailLoader.screenPixelSize, contentMode: .aspectFit,
@@ -553,12 +556,15 @@ final class OfflineDownloader: ObservableObject {
             ) { image, info in
                 guard !didResume else { return }
                 didResume = true
-                if DeckPrefetcher.isCompleteScreenImage(image, info) {
-                    continuation.resume()
+                if let image, DeckPrefetcher.isCompleteScreenImage(image, info) {
+                    continuation.resume(returning: image)
                 } else {
                     continuation.resume(throwing: photoKitError(info) ?? FetchError.incomplete(asset.localIdentifier))
                 }
             }
+        }
+        guard await DeckPrefetcher.keepCopy(image, for: asset.localIdentifier) else {
+            throw FetchError.incomplete(asset.localIdentifier)
         }
     }
 
