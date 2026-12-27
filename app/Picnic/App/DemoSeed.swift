@@ -33,7 +33,10 @@ enum DemoSeed {
         let bases = bundledPhotos()
         guard !bases.isEmpty else { throw DemoSeedError.noBundledPhotos }
         let items = buildItems(baseCount: bases.count).sorted { $0.date > $1.date }
-        if PHAsset.fetchAssets(with: nil).count > 0 {
+        // Fresh simulators ship with stock photos dated 2009 to 2018; only seeded dates count.
+        let seeded = PHFetchOptions()
+        seeded.predicate = NSPredicate(format: "creationDate >= %@", makeDate(firstYear, firstMonth, 1, 0, 0, 0) as NSDate)
+        if PHAsset.fetchAssets(with: seeded).count > 0 {
             NSLog("%@", "DemoSeed: already seeded")
             return
         }
