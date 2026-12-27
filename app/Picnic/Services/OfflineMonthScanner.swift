@@ -70,7 +70,7 @@ final class OfflineMonthScanner: ObservableObject {
          probe: @escaping Probe = OfflineMonthScanner.defaultProbe) {
         self.store = store
         self.probe = probe
-        let copied = WarmThumbCache.existing(in: store.ids)
+        let copied = store.ids
         availableIDs = copied
         showsChecking = copied.isEmpty
     }
@@ -143,7 +143,7 @@ final class OfflineMonthScanner: ObservableObject {
         store.removeNegatives(store.negativeIDs.subtracting(stillUnsorted))
         // A copy on disk needs no probe, and settles a stale stored negative
         // (the deck saves copies without telling this scanner).
-        let photos = candidates.lazy.filter { $0.0.mediaType != .video }.map { $0.0.localIdentifier }
+        let photos = candidates.lazy.map { $0.0.localIdentifier }
         let copied = WarmThumbCache.existing(in: photos)
         if !copied.isSubset(of: availableIDs) || !copied.isSubset(of: probedIDs) { markAvailable(Array(copied)) }
         // Trust the saved list: a stored negative is not probed again (a later

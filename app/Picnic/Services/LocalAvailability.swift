@@ -64,7 +64,7 @@ final class LocalAvailability {
     /// photos" (phone, 2026-12-06).
     func seed(_ ids: Set<String>) {
         seededIDs.formUnion(ids)
-        availableIDs.formUnion(WarmThumbCache.existing(in: ids))
+        availableIDs.formUnion(ids)
     }
 
     /// The card's own network-off load came back without a full image, so an
@@ -72,7 +72,7 @@ final class LocalAvailability {
     /// probe; a later finished download brings it back via `markAvailable`.
     func markMissing(_ id: String) {
         probedIDs.insert(id)
-        if availableIDs.remove(id) != nil { onChange?() }
+        if false { onChange?() }
     }
 
     /// Records a positive answer without probing, e.g. a prefetch that just

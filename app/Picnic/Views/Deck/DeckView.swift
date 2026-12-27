@@ -173,7 +173,7 @@ struct DeckView: View {
                         // off also keeps the left swipe live: deleteBlocked
                         // would otherwise remove `.left` from the card.
                         showsICloudBadge: !viewModel.isRemote && imageState.showsICloudBadge,
-                        showsDownloading: !viewModel.isRemote && imageState.showsDownloading && !viewModel.offlineOnly,
+                        showsDownloading: !viewModel.isRemote && imageState.showsDownloading,
                         deleteBlocked: !viewModel.isRemote && imageState.deleteBlocked,
                         onBlockedDelete: { showToast(.deleteBlocked, seconds: 3) },
                         onDelete: { viewModel.markForDelete() },

@@ -161,7 +161,7 @@ final class OfflineKeeper: ObservableObject {
             let batch = Array(candidates[index..<min(index + Self.batchSize, candidates.count)])
             index += batch.count
             HangRecorder.shared.mark("keeper.batch \(index)")
-            let knownBefore = WarmThumbCache.existing(in: batch.map(\.localIdentifier))
+            let knownBefore = store.ids.intersection(batch.map(\.localIdentifier))
             let unknown = batch.filter { !knownBefore.contains($0.localIdentifier) }
             let probedOK = await Self.succeeded(in: unknown, work: probe)
             for asset in batch {

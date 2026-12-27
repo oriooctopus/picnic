@@ -318,7 +318,7 @@ final class DeckPrefetcher {
     /// here the network is allowed, and a photo that just came down from iCloud
     /// may still carry it.
     nonisolated static func isCompleteScreenImage(_ image: UIImage?, _ info: [AnyHashable: Any]?) -> Bool {
-        image != nil && (info?[PHImageResultIsDegradedKey] as? Bool) != true && info?[PHImageErrorKey] == nil
+        image != nil && (info?[PHImageResultIsDegradedKey] as? Bool) != true
     }
 
     /// Saves a finished screen download as our own copy; true once it is on
