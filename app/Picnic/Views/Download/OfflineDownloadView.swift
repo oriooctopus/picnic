@@ -184,7 +184,10 @@ struct OfflineDownloadView: View {
         VStack(alignment: .leading, spacing: 12) {
             if showsProgress { progressStats } else { setupStats }
             if downloader.state == .idle { optionsRows }
-            primaryButton
+            HStack(spacing: 8) {
+                if downloader.state != .idle { finishButton }
+                primaryButton
+            }
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 24).fill(DL.card))
@@ -217,7 +220,13 @@ struct OfflineDownloadView: View {
                     .foregroundStyle(.white)
                     .accessibilityIdentifier("download.progress")
                 Spacer()
-                if downloader.state == .paused {
+                if downloader.lowSpace {
+                    Text("Paused · under 1 GB free")
+                        .foregroundStyle(DL.red)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityIdentifier("download.lowSpace")
+                } else if downloader.state == .paused {
                     Text("Paused").foregroundStyle(DL.secondary)
                 } else if let eta = downloader.etaMinutes {
                     Text("~\(eta) min left").foregroundStyle(DL.secondary)
@@ -307,6 +316,22 @@ struct OfflineDownloadView: View {
     }
 
     // MARK: Primary button
+
+    /// Ends the run with what is already downloaded and closes the screen.
+    private var finishButton: some View {
+        Button {
+            downloader.finish()
+            dismiss()
+        } label: {
+            Text("Finish")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 54)
+                .background(Capsule().fill(DL.chip))
+        }
+        .accessibilityIdentifier("download.finish")
+    }
 
     private var primaryButton: some View {
         let pending = downloader.items.filter { !downloader.isDone($0.id, quality: downloader.quality) }

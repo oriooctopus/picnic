@@ -43,6 +43,8 @@ targets:
         # OfflineKeeper's background refill (OfflineKeeperBackground).
         BGTaskSchedulerPermittedIdentifiers:
           - com.oliverullman.picnic.offlineKeeper
+          # The Download screen's run (OfflineDownloadBackground).
+          - com.oliverullman.picnic.offlineDownload
         UIBackgroundModes:
           - processing
         UISupportedInterfaceOrientations:

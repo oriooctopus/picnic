@@ -75,6 +75,7 @@ final class RemoteAlbumKeeper {
         let ordered = UserDefaults.standard.bool(forKey: DeckViewModel.newestFirstDefaultsKey)
             ? Array(snapshot.items.reversed()) : snapshot.items
         let urls = Self.wanted(items: ordered, isUnsorted: isUnsorted, isCached: RemoteDisplayCache.isCached)
+        if !urls.isEmpty, FreeSpace.isLow(free: FreeSpace.bytes()) { return }
         await Self.download(urls)
     }
 

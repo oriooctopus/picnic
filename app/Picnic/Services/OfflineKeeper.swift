@@ -170,6 +170,8 @@ final class OfflineKeeper: ObservableObject {
 
             let wanted = Set(Self.idsToDownload(ordered: ordered.filter { !failed.contains($0) },
                                                 available: available, target: Self.targetCount))
+            // Nearly full phone: no iCloud downloads (nor warm copies) this pass.
+            if !wanted.isEmpty, FreeSpace.isLow(free: FreeSpace.bytes()) { return }
             let toDownload = batch.filter { wanted.contains($0.localIdentifier) }
             let downloaded = await Self.succeeded(in: toDownload) { await Self.download($0, log: log) }
             var batchTally = KeeperTally()

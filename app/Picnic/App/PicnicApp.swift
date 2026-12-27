@@ -18,6 +18,7 @@ struct PicnicApp: App {
         OfflineKeeperBackground.register { task in
             Task { @MainActor in await state.refillOfflinePhotosInBackground(task) }
         }
+        state.offlineDownloadBackground.register()
     }
 
     var body: some Scene {
@@ -33,7 +34,11 @@ struct PicnicApp: App {
                     HangRecorder.shared.mark("scenePhase.\(newPhase)")
                     // See JobRuntime.scenePhaseChanged (tested): foreground drains,
                     // polling stops when we leave .active.
-                    if newPhase == .active { appState.offlineDownloader.resumeIfInterrupted() }
+                    if newPhase == .active {
+                        appState.offlineDownloader.resumeIfInterrupted()
+                        // A run iOS cut off earlier gets a new background task.
+                        appState.offlineDownloadBackground.sync()
+                    }
                     // The keeper only (re)starts in the foreground; on leaving
                     // it, a running pass gets iOS's grace period and a
                     // background task is queued to refill later.

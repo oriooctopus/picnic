@@ -20,6 +20,7 @@ final class AppState: ObservableObject {
     /// Bulk "Download for offline" run; see OfflineDownloader. Constructed at
     /// the end of init, after the debug reset block.
     let offlineDownloader: OfflineDownloader
+    let offlineDownloadBackground: OfflineDownloadBackground
     /// Photos known to be on the phone, persisted; shared by scanner and keeper.
     let onDeviceStore: OnDeviceStore
     /// On-device check behind My Life's offline mode; see OfflineMonthScanner.
@@ -176,6 +177,7 @@ final class AppState: ObservableObject {
         jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
         #endif
         offlineDownloader = OfflineDownloader()
+        offlineDownloadBackground = OfflineDownloadBackground(downloader: offlineDownloader)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--reset-offline-download") { OnDeviceStore.resetNegatives() }
         #endif
@@ -280,6 +282,16 @@ final class AppState: ObservableObject {
         HangRecorder.shared.mark("refreshMonths.fetched \(fetched.reduce(0) { $0 + $1.assets.count })")
         monthBuckets = fetched
         HangRecorder.shared.mark("refreshMonths.published")
+        updateOfflineDownloader()
+        HangRecorder.shared.mark("refreshMonths.downloaderUpdated")
+        // Months changed (launch, a deck closed after sorting): the unsorted
+        // pool may have shrunk below the keeper's target.
+        restartOfflineKeeper()
+        HangRecorder.shared.mark("refreshMonths.end")
+    }
+
+    /// Hands the downloader the current months; also resumes a run the OS interrupted.
+    private func updateOfflineDownloader() {
         // Also runs after every deck dismissal (MyLifeView), so the download
         // plan's unsorted lists follow what was just sorted.
         let paceCutoff = Date().addingTimeInterval(-Double(OfflineDownloadPlan.paceWindowDays) * 86_400)
@@ -290,11 +302,6 @@ final class AppState: ObservableObject {
                 isUnsorted: { [sortStore] in sortStore.state(forID: $0) == .unsorted }),
             pace: OfflineDownloadPlan.pace(timestamps: sortStore.sortTimestamps(since: paceCutoff))
         )
-        HangRecorder.shared.mark("refreshMonths.downloaderUpdated")
-        // Months changed (launch, a deck closed after sorting): the unsorted
-        // pool may have shrunk below the keeper's target.
-        restartOfflineKeeper()
-        HangRecorder.shared.mark("refreshMonths.end")
     }
 
     /// (Re)starts the offline keeper over the current months; a no-op while the
@@ -346,6 +353,12 @@ final class AppState: ObservableObject {
         let remoteRanToEnd = await remoteAlbumKeeper.runInBackground(
             service: RemoteAlbumService.oliverAlbum,
             isUnsorted: { [sortStore] in sortStore.state(forID: $0) == .unsorted })
+        // Then a Download run that was cut off, however large: the keeper above
+        // stops at its 300-photo floor. Skipped once iOS has expired the task.
+        if !completed {
+            updateOfflineDownloader()
+            await offlineDownloader.waitUntilStopped()
+        }
         finish(ranToEnd && remoteRanToEnd)
     }
 }

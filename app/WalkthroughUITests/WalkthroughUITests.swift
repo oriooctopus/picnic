@@ -4224,6 +4224,45 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertTrue(reason.label.contains("CloudPhotoLibraryErrorDomain 1005"), "Got \(reason.label)")
     }
 
+    /// Under 1 GB free the Download button starts nothing and the tray says why.
+    func test62OfflineDownloadStopsWhenPhoneIsNearlyFull() throws {
+        relaunch(withExtraArguments: ["--reset-offline-download", "--reset-sort-state",
+                                      "--simulate-offline-download", "--simulate-low-space"])
+        openMyLifeGrid()
+        app.buttons["myLife.downloadButton"].tap()
+        let primary = app.buttons["download.primary"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 10), "Download screen should open")
+        app.buttons["download.hours.1"].tap()
+        primary.tap()
+        XCTAssertTrue(app.staticTexts["download.lowSpace"].waitForExistence(timeout: 10), "Low-space label should show")
+        capture("download-low-space", delay: 0.3)
+        XCTAssertTrue(app.staticTexts["download.progress"].label.hasPrefix("0 / "), "Nothing may download")
+        XCTAssertEqual(primary.label, "Resume")
+    }
+
+    /// Finish mid-run closes the screen and ends the run with what it has.
+    func test63OfflineDownloadFinishEarly() throws {
+        relaunch(withExtraArguments: ["--reset-offline-download", "--reset-sort-state", "--simulate-offline-download"])
+        openMyLifeGrid()
+        app.buttons["myLife.downloadButton"].tap()
+        let primary = app.buttons["download.primary"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 10), "Download screen should open")
+        app.buttons["download.hours.1"].tap()
+        primary.tap()
+        let finish = app.buttons["download.finish"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 10), "Finish should show during a run")
+        capture("download-finish-button", delay: 1)
+        finish.tap()
+        let open = app.buttons["myLife.downloadButton"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 5), "Finish should close the screen")
+        open.tap()
+        XCTAssertTrue(primary.waitForExistence(timeout: 10))
+        capture("download-after-finish", delay: 0.3)
+        XCTAssertTrue(primary.label.hasPrefix("Download "), "Run is over with photos left, got \(primary.label)")
+        XCTAssertFalse(finish.exists)
+    }
+
     /// Mid-sweep storage line: `--simulate-slow-probe` keeps the gallery sweep
     /// open for seconds, so the `N ready · checking gallery P%` line (spinner +
     /// thin bar under it) can be captured, then it must settle to `N photos · size`.

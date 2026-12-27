@@ -199,7 +199,7 @@ final class OnDevicePersistenceTests: XCTestCase {
 
     func testPlistDeclaresTaskIdentifierAndProcessingMode() {
         let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]
-        XCTAssertEqual(permitted, [OfflineKeeperBackground.taskIdentifier])
+        XCTAssertEqual(permitted, [OfflineKeeperBackground.taskIdentifier, OfflineDownloadBackground.taskIdentifier])
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String], ["processing"])
     }
 

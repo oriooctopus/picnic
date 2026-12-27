@@ -23,6 +23,10 @@ final class OfflineDownloader: ObservableObject {
     /// ETA window: the throughput is measured over the last this-many completions.
     static let etaWindow = 30
     static let etaMinSamples = 5
+    /// A gap this long between completions means the app was suspended, not that
+    /// iCloud was slow: the ETA window restarts. One overnight gap inside the
+    /// window made the tray say "~30,305 min left".
+    static let etaMaxGap: TimeInterval = 120
 
     static let hoursKey = "offlineDownload.hours"
     static let qualityKey = "offlineDownload.quality"
@@ -72,6 +76,7 @@ final class OfflineDownloader: ObservableObject {
             defaults.set(state == .running, forKey: Self.wasRunningKey)
             // Only while running: a paused or idle download must not pin the screen on.
             UIApplication.shared.isIdleTimerDisabled = state == .running
+            onRunChanged?()
         }
     }
     /// id -> best quality on device. Videos are stored as `.original`.
@@ -85,6 +90,9 @@ final class OfflineDownloader: ObservableObject {
     /// Original file sizes by asset id (photos in Original mode, videos always).
     @Published private(set) var sizes: [String: Int64] = [:]
     @Published private(set) var freeBytes: Int64?
+    /// The run is paused because the phone is nearly full (`FreeSpace.minimumBytes`).
+    /// It continues by itself once there is room.
+    @Published private(set) var lowSpace = false
 
     var inFlightCount: Int { inFlight.count }
 
@@ -92,8 +100,13 @@ final class OfflineDownloader: ObservableObject {
     /// `OfflineMonthScanner.markAvailable`, the app's one record of what is on
     /// the phone; `completed` alone is not that record (see `forget`).
     var onDownloaded: (([String]) -> Void)?
+    /// Called when the run state changes and after each finished item
+    /// (`OfflineDownloadBackground` mirrors the run to iOS).
+    var onRunChanged: (() -> Void)?
 
     private let fetch: Fetch
+    private let freeSpace: () -> Int64?
+    private let now: () -> Date
     private let defaults: UserDefaults
     private let completedURL: URL
     private var inFlight: [String: Task<Void, Never>] = [:]
@@ -106,9 +119,13 @@ final class OfflineDownloader: ObservableObject {
         defaults: UserDefaults = .standard,
         directory: URL = OfflineDownloader.defaultDirectory,
         fetch: Fetch? = nil,
-        sizeLoader: @escaping @Sendable ([String]) -> [String: Int64] = OfflineDownloader.fileSizes
+        sizeLoader: @escaping @Sendable ([String]) -> [String: Int64] = OfflineDownloader.fileSizes,
+        freeSpace: @escaping () -> Int64? = OfflineDownloader.defaultFreeSpace,
+        now: @escaping () -> Date = Date.init
     ) {
         self.sizeLoader = sizeLoader
+        self.freeSpace = freeSpace
+        self.now = now
         self.defaults = defaults
         self.completedURL = directory.appendingPathComponent(Self.completedFileName)
         self.fetch = fetch ?? Self.defaultFetch
@@ -173,6 +190,9 @@ final class OfflineDownloader: ObservableObject {
                 failureReasons = [:]
             }
             pump()
+        } else if state == .paused && lowSpace {
+            refreshFreeSpace()
+            if !FreeSpace.isLow(free: freeBytes) { resume() }
         } else if state == .idle && (interrupted || retry) && !items.isEmpty {
             start()
         }
@@ -290,9 +310,7 @@ final class OfflineDownloader: ObservableObject {
     }
 
     func refreshFreeSpace() {
-        freeBytes = try? URL(fileURLWithPath: NSHomeDirectory())
-            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage
+        freeBytes = freeSpace()
     }
 
     // MARK: Run control
@@ -310,8 +328,22 @@ final class OfflineDownloader: ObservableObject {
 
     /// Stops STARTING items; ones already in flight finish.
     func pause() {
+        lowSpace = false
         state = .paused
         saveCompleted()
+    }
+
+    /// "These are enough": ends the run for good, keeping what is downloaded.
+    /// Failures are dropped too, or the next foreground would restart the run
+    /// to retry them.
+    func finish() {
+        interrupted = false
+        lowSpace = false
+        failed = []
+        failureReasons = [:]
+        state = .idle
+        saveCompleted()
+        refreshFreeSpace()
     }
 
     func resume() {
@@ -334,7 +366,19 @@ final class OfflineDownloader: ObservableObject {
 
     private func pump() {
         guard state == .running else { return }
-        while inFlight.count < Self.maxInFlight, let item = nextPending() { launch(item) }
+        while inFlight.count < Self.maxInFlight, let item = nextPending() {
+            refreshFreeSpace()
+            // Items in flight have not all reached the disk yet, so they count too.
+            let expected = (items.filter { inFlight[$0.id] != nil } + [item]).reduce(Int64(0)) { $0 + (bytes(of: [$1]) ?? 0) }
+            if FreeSpace.isLow(free: freeBytes, adding: expected) {
+                lowSpace = true
+                state = .paused
+                saveCompleted()
+                return
+            }
+            launch(item)
+        }
+        if lowSpace { lowSpace = false }
         if inFlight.isEmpty {
             // Nothing in flight and nothing pending: the run is over (failures stay visible).
             state = .idle
@@ -356,18 +400,28 @@ final class OfflineDownloader: ObservableObject {
     private func finished(_ item: Item, quality q: Quality, failure: Error?) {
         inFlight[item.id] = nil
         if let failure {
+            // Idle with an item still in flight: the user finished early, so its failure is moot.
+            guard state != .idle else { return }
             failed.insert(item.id)
             failureReasons[Self.reason(for: failure), default: 0] += 1
             lastError = "\(item.id): \(failure)"
         } else {
             completed[item.id] = item.isVideo ? .original : q
             onDownloaded?([item.id])
-            completionDates.append(Date())
+            let date = now()
+            if let last = completionDates.last, date.timeIntervalSince(last) > Self.etaMaxGap { completionDates = [] }
+            completionDates.append(date)
             if completionDates.count > Self.etaWindow { completionDates.removeFirst() }
             unsavedCompletions += 1
-            if unsavedCompletions >= Self.saveEvery { saveCompleted(); refreshFreeSpace() }
+            if unsavedCompletions >= Self.saveEvery || state != .running { saveCompleted(); refreshFreeSpace() }
         }
         pump()
+        onRunChanged?()
+    }
+
+    /// Returns once the run is over or paused (the BGProcessingTask awaits this).
+    func waitUntilStopped() async {
+        while state == .running { try? await Task.sleep(nanoseconds: 500_000_000) }
     }
 
     /// Drops photos the on-device probe found missing. `completed` records a
@@ -438,6 +492,14 @@ final class OfflineDownloader: ObservableObject {
     }
 
     // MARK: Real fetch
+
+    nonisolated static func defaultFreeSpace() -> Int64? {
+        #if DEBUG
+        // UI tests: a nearly full phone.
+        if ProcessInfo.processInfo.arguments.contains("--simulate-low-space") { return 900_000_000 }
+        #endif
+        return FreeSpace.bytes()
+    }
 
     static var defaultFetch: Fetch {
         #if DEBUG
