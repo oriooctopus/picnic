@@ -117,6 +117,9 @@ final class OfflineKeeper: ObservableObject {
         guard isActive, !months.isEmpty else { return }
         #if DEBUG
         if ThumbnailLoader.simulatedUpdates() != nil || ThumbnailLoader.simulatePartiallyDownloaded { return }
+        // Slow-probe UI tests capture the grid's sweep, which skips photos with a
+        // copy; the keeper would copy the whole seeded library before they look.
+        if ThumbnailLoader.simulateSlowProbe { return }
         #endif
         HangRecorder.shared.mark("keeper.start")
         let candidates = Self.candidates(months: months, isMonthSorted: isMonthSorted, isUnsorted: isUnsorted)

@@ -4267,7 +4267,7 @@ final class WalkthroughUITests: XCTestCase {
     /// open for seconds, so the `N ready · checking gallery P%` line (spinner +
     /// thin bar under it) can be captured, then it must settle to `N photos · size`.
     func test61OfflineSweepShowsProgressThenSettles() throws {
-        relaunch(withExtraArguments: ["--reset-offline-download", "--reset-offline-only", "--reset-sort-state", "--simulate-slow-probe"])
+        relaunch(withExtraArguments: ["--reset-offline-download", "--reset-offline-only", "--reset-sort-state", "--simulate-slow-probe", "--clear-warm-copies"])
         openMyLifeGrid()
         let toggle = app.buttons["myLife.offlineMode"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10), "My Life header should show the offline mode toggle")
