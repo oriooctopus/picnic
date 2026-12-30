@@ -83,8 +83,8 @@ test('idle IP gets full speed, with a missing directory too', async () => {
   }
 });
 
-test('a mark older than 10s is not in use', async () => {
-  use('127.0.0.1', 11_000);
+test('a mark older than 20s is not in use', async () => {
+  use('127.0.0.1', 21_000);
   assert.ok((await download('/thumb/ab')).ms < 500);
 });
 
@@ -118,7 +118,7 @@ test('Range request is paced and intact', async () => {
 });
 
 test('speeds up once the Superapp goes quiet', async () => {
-  use('127.0.0.1', 9_000); // expires 1s from now; paced to the end it would take 16s
+  use('127.0.0.1', 19_000); // expires 1s from now; paced to the end it would take 16s
   const r = await download('/album/al/video/clip');
   assert.ok(r.body.equals(video));
   assert.ok(r.ms > 800 && r.ms < 4000, `${r.ms}ms`);
@@ -153,4 +153,10 @@ test('a disconnect stops pacing and closes the file', async () => {
   req.destroy();
   await sleep(300);
   assert.ok(!videoOpen(), 'file still open');
+});
+
+test('a 15s idle poll keeps the IP in use', async () => {
+  use('127.0.0.1', 16_000);
+  const r = await download('/album/al/video/clip', { headers: { Range: 'bytes=0-32767' } });
+  assert.ok(r.ms > 700, `${r.ms}ms`);
 });

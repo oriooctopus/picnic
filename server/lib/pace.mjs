@@ -11,7 +11,7 @@ import { finished, Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const BYTES_PER_SEC = 32 * 1024;
-const IN_USE_MS = 10_000;
+const IN_USE_MS = 20_000;
 const PACED_CHUNK = 4 * 1024;
 const FULL_CHUNK = 64 * 1024;
 
