@@ -22,6 +22,8 @@ final class MockEventServer {
     /// A POST carrying this eventId is answered 500.
     var failPostsContaining: String?
     var highestSeqOverride: Int?
+    /// Numbers the server says it lacks, as ranges, on every reply while set.
+    var missingOverride: (ranges: [[Int]], count: Int)?
     var restoreBody: [String: Any] = ["items": [:], "groups": [:], "albums": [:]]
     /// Body of every POST /events that reached the server.
     var posts: [[String: Any]] = []
@@ -46,7 +48,17 @@ final class MockEventServer {
         switch mode {
         case .offline: throw URLError(.notConnectedToInternet)
         case .timeout: throw URLError(.timedOut)
-        case .status(let code): return (code, Data(#"{"error":"nope"}"#.utf8))
+        case .status(let code):
+            // A body that would pass as a full receipt, so only the status
+            // says these were not taken.
+            let sent = (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any]
+            let ids = (sent?["events"] as? [[String: Any]] ?? []).compactMap { $0["eventId"] as? String }
+            let install = sent?["install"] as? [String: Any]
+            return (code, try JSONSerialization.data(withJSONObject: [
+                "held": ids, "problems": [Any](),
+                "install": ["installId": install?["installId"] ?? "", "held": ids.count,
+                            "highestSeq": 0, "missing": [Any](), "missingCount": 0],
+            ]))
         case .html: return (200, Data("<html>Sign in to Wi-Fi</html>".utf8))
         case .ok, .noHeld, .dropReply: break
         }
@@ -73,7 +85,7 @@ final class MockEventServer {
                                         && $0.value["seq"] as? Int == seq }) {
                 problems.append(["eventId": id, "index": held.count - 1, "reason": "seq is also used"])
             }
-            if let key = event["mediaKey"] as? String, refusedMediaKeys.contains(key) {
+            if let key = (event["mediaKey"] ?? event["itemId"]) as? String, refusedMediaKeys.contains(key) {
                 problems.append(["eventId": id, "index": held.count - 1, "reason": "unknown photo"])
             }
         }
@@ -88,7 +100,8 @@ final class MockEventServer {
             "install": [
                 "installId": installId, "held": seqs.count,
                 "highestSeq": highestSeqOverride ?? (seqs.max() ?? 0),
-                "missing": missing.map { [$0, $0] }, "missingCount": missing.count,
+                "missing": missingOverride?.ranges ?? missing.map { [$0, $0] },
+                "missingCount": missingOverride?.count ?? missing.count,
             ],
         ]
         highestSeqOverride = nil
@@ -287,13 +300,15 @@ final class EventJournalTests: XCTestCase {
         let first = journal()
         try swipes(store(first), ["a"])
         let oldInstall = first.installId
-        try Data("garbage\nmore garbage\n".utf8).write(to: journalURL)
+        let garbage = Data("garbage\nmore garbage\n".utf8)
+        try garbage.write(to: journalURL)
 
         let j = journal()
         try swipes(store(j), ["b"])
         XCTAssertNotEqual(j.installId, oldInstall)
         let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        XCTAssertTrue(names.contains { $0.contains(".corrupt-") }, "the bad file is kept: \(names)")
+        let aside = try XCTUnwrap(names.first { $0.contains(".corrupt-") }, "the bad file is kept: \(names)")
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(aside)), garbage)
     }
 
     // MARK: sequence numbers
@@ -436,6 +451,7 @@ final class EventJournalTests: XCTestCase {
         XCTAssertEqual(install["installId"] as? String, j.installId)
         XCTAssertEqual(install["build"] as? String, "test-build")
         XCTAssertEqual(install["waiting"] as? Int, 0)
+        XCTAssertEqual(install["highestSeq"] as? Int, 0)
         let header = try XCTUnwrap(server.headers.first)
         XCTAssertEqual(header["X-Picnic-Install"], j.installId)
         XCTAssertNotNil(header["X-Picnic-Build"])
@@ -486,13 +502,18 @@ final class EventJournalTests: XCTestCase {
         _ = try store(journal(), legacy: legacy)
         let expected = ids(journal())
         // Install line plus two imported events, then the kill.
-        let lines = try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n").prefix(3)
+        let full = try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n")
+        let fullLineCount = full.count
+        let lines = full.prefix(3)
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: journalURL)
 
         let j = journal()
         _ = try store(j, legacy: legacy)
         XCTAssertEqual(ids(j), expected)
         XCTAssertEqual(j.events().count, 5)
+        XCTAssertEqual(j.events().map(\.seq), [1, 2, 3, 4, 5])
+        XCTAssertEqual(try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n").count,
+                       fullLineCount, "no line written twice")
         await j.drain()
         assertAllDelivered(j, made: 5)
     }

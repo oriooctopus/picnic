@@ -560,6 +560,9 @@ final class EventJournal: ObservableObject {
 
     /// One write and one fsync for the whole batch, so a group confirm or an
     /// undo is all on disk or not at all.
+    /// Replaced by tests to fail part way through, as a full disk does.
+    var writeData: (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
+
     private func write(lines: [Data]) throws {
         var all = lines
         if !installWritten { all.insert(try encodeLine(["installId": installId]), at: 0) }
@@ -577,7 +580,7 @@ final class EventJournal: ObservableObject {
         let handle = try FileHandle(forWritingTo: url)
         let end = try handle.seekToEnd()
         do {
-            try handle.write(contentsOf: data)
+            try writeData(handle, data)
             try handle.synchronize()
             try handle.close()
         } catch {
@@ -619,6 +622,14 @@ final class EventJournal: ObservableObject {
             // Re-sending everything is safe (the server dedupes by eventId).
             print("EventJournal: unparsable held file, resending: \(error)")
         }
+    }
+
+    /// Something lost for good that the person should know about; listed until
+    /// the app is removed, across relaunches.
+    func report(_ eventId: String, _ reason: String) {
+        refused = refused.filter { $0.eventId != eventId } + [JournalProblem(eventId: eventId, reason: reason)]
+        saveState()
+        revision += 1
     }
 
     private func saveState() {

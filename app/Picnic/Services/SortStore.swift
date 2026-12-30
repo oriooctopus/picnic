@@ -101,6 +101,7 @@ final class SortStore: ObservableObject {
         var failures: [String] = []
         // Failures a later try can get past. Bad content is only reported.
         var unread: [String] = []
+        var skipped = 0
         importBlocked = false
         let fm = FileManager.default
 
@@ -117,6 +118,7 @@ final class SortStore: ObservableObject {
                         drafts.append(draft)
                     } catch {
                         // A torn line from a kill; the old file keeps it.
+                        skipped += 1
                         print("SortStore.import: skipping unparsable old line: \(error)")
                     }
                 }
@@ -181,6 +183,7 @@ final class SortStore: ObservableObject {
         if unread.isEmpty {
             do {
                 try journal.importDrafts(drafts, finished: failures.isEmpty)
+                if skipped > 0 { journal.report("import-lines", "Unreadable old history lines: \(skipped)") }
             } catch { unread.append("\(error)") }
         }
         importBlocked = !unread.isEmpty
