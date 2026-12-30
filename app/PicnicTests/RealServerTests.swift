@@ -22,10 +22,10 @@ final class RealServerTests: XCTestCase {
                             drainDelay: nil, build: "e2e")
     }
 
-    private func store(_ journal: EventJournal) throws -> SortStore {
+    private func store(_ journal: EventJournal, library: RestoreLibrary = .everyID) throws -> SortStore {
         let container = try TestSupport.inMemoryContainer()
         containers.append(container)
-        return SortStore(context: container.mainContext, journal: journal, legacy: .none, library: .everyID)
+        return SortStore(context: container.mainContext, journal: journal, legacy: .none, library: library)
     }
 
     private func tempDir() throws -> URL {
@@ -83,5 +83,25 @@ final class RealServerTests: XCTestCase {
                 for (key, entry) in entries { XCTAssertTrue(entry["at"] is String, "\(album)/\(key): \(entry)") }
             }
         }
+    }
+
+    func testAnOldChoiceIsFoundOnAnotherPhoneOnceDescribed() async throws {
+        guard let token = ProcessInfo.processInfo.environment["PICNIC_E2E_TOKEN"] else {
+            return XCTFail("no server token: sim-test.yml must start the server and pass it")
+        }
+        let asset = JournalEvent.Asset(creationDate: "2026-01-01T00:00:07.000Z", pixelWidth: 31, pixelHeight: 47, mediaType: 1)
+        func phone(_ id: String) -> RestoreLibrary {
+            RestoreLibrary(present: { $0.intersection([id]) }, all: { [(id: id, asset: asset)] })
+        }
+        let old = journal(try tempDir(), token: token)
+        let sorting = try store(old, library: phone("old-phone-id"))
+        try sorting.setState(.kept, forID: "old-phone-id", monthKey: "2026-01")
+        await sorting.describeChoices()
+        await old.drain(ignoreBackoff: true)
+        XCTAssertEqual(old.waiting().count, 0)
+
+        let restored = try store(journal(try tempDir(), token: token), library: phone("new-phone-id"))
+        await restored.restoreFromServer()
+        XCTAssertEqual(restored.state(forID: "new-phone-id"), .kept)
     }
 }

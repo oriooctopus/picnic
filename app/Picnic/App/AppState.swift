@@ -225,7 +225,10 @@ final class AppState: ObservableObject {
                 // the launch path (a fetch timeout must not delay the UI).
                 // UI tests skip it: their fake has nothing to give back.
                 if !ProcessInfo.processInfo.arguments.contains("--seed-library") {
-                    Task { await sortStore.restoreFromServer() }
+                    Task {
+                        await sortStore.restoreFromServer()
+                        await sortStore.describeChoices()
+                    }
                 }
                 return photoLibrary.authorizationStatus
             },

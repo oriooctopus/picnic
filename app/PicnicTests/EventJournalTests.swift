@@ -661,6 +661,63 @@ final class EventJournalTests: XCTestCase {
         XCTAssertEqual(j.choicesWithoutPhoto, 1)
     }
 
+    // MARK: describing choices that name no photo
+
+    func testChoicesFromTheOldBuildAreDescribedOnce() async throws {
+        let container = try TestSupport.inMemoryContainer()
+        for (id, state) in [("a", SortState.kept), ("b", .markedForDelete), ("gone", .kept), ("d", .deleted)] {
+            container.mainContext.insert(AssetSortRecord(assetLocalID: id, monthKey: "2026-01", state: state))
+        }
+        try container.mainContext.save()
+        let scans = Counter()
+        let here = phone(["a": photo(1), "b": photo(2), "d": photo(3), "other": photo(4)], scans: scans)
+        let j = journal()
+        let s = try store(j, legacy: LegacySources(swipeJournalURL: oldJournalURL, albumsDirectory: albumsURL),
+                          container: container, library: here)
+        let imported = Dictionary(uniqueKeysWithValues: j.events().map { ($0.itemId!, $0) })
+        XCTAssertEqual(imported.count, 4)
+
+        await s.describeChoices()
+        let added = j.events().dropFirst(4)
+        XCTAssertEqual(Set(added.compactMap(\.itemId)), ["a", "b"])
+        for e in added {
+            XCTAssertEqual(e.asset, e.itemId == "a" ? photo(1) : photo(2))
+            XCTAssertEqual(e.state, imported[e.itemId!]?.state)
+            XCTAssertEqual(e.at, imported[e.itemId!]?.at, "a later choice elsewhere must still win")
+        }
+        XCTAssertEqual(scans.count, 1)
+
+        await s.describeChoices()
+        XCTAssertEqual(j.events().count, 6)
+        XCTAssertEqual(scans.count, 1, "a photo that is gone must not cost a scan per launch")
+    }
+
+    func testAChoiceChangedDuringTheScanIsNotBroughtBack() async throws {
+        final class Box: @unchecked Sendable { var store: SortStore! }
+        let box = Box()
+        let j = journal()
+        let photos = ["a": photo(1), "b": photo(2)]
+        let library = RestoreLibrary(present: { $0 }, all: {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    try! box.store.setState(.unsorted, forID: "a", monthKey: "2026-01")
+                    try! box.store.setState(.markedForDelete, forID: "b", monthKey: "2026-01")
+                }
+            }
+            return photos.map { (id: $0.key, asset: $0.value) }
+        })
+        let s = try store(j, library: library)
+        box.store = s
+        try s.setState(.kept, forID: "a", monthKey: "2026-01")
+        try s.setState(.kept, forID: "b", monthKey: "2026-01")
+        await s.describeChoices()
+        XCTAssertEqual(j.events().count, 5)
+        XCTAssertEqual(j.events().last { $0.itemId == "a" }?.state, "unsorted")
+        XCTAssertEqual(j.events().last?.itemId, "b")
+        XCTAssertEqual(j.events().last?.state, "markedForDelete")
+        XCTAssertEqual(j.events().last?.asset, photo(2))
+    }
+
     // MARK: added after review
 
     func testRefusedAlbumDecisionStaysListedUntilTheServerAcceptsIt() async throws {
