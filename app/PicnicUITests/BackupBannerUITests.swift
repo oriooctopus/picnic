@@ -38,10 +38,40 @@ final class BackupBannerUITests: XCTestCase {
         let shown = banner.waitForExistence(timeout: 90)
         attach("backup-banner", app)
         XCTAssertTrue(shown, "an unsent swipe must be counted on screen")
+        XCTAssertGreaterThanOrEqual(banner.frame.height, 44, "big enough to tap")
         banner.tap()
         let list = app.descendants(matching: .any)["notBackedUpList"].firstMatch
         let opened = list.waitForExistence(timeout: 10)
         attach("backup-list", app)
         XCTAssertTrue(opened)
+        XCTAssertTrue(app.staticTexts["Not backed up"].waitForExistence(timeout: 5), "the sheet has a title")
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "and a way out other than swiping")
+        close.tap()
+        XCTAssertTrue(list.waitForNonExistence(timeout: 10))
+    }
+
+    func testMixedRowsStackedBannersAndDeckCount() {
+        let app = launch(["--reset-sort-state", "--seed-backup-mix", "--skip-auto-open-deck"])
+        let banner = app.buttons["notBackedUpBanner"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 90))
+        app.swipeUp()
+        attach("pill-stacked-over-photos", app)
+        banner.tap()
+        XCTAssertTrue(app.staticTexts["Keep · Dec 2024"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Delete · Nov 2024"].exists)
+        XCTAssertTrue(app.staticTexts["Skip · Oliver! album"].exists)
+        XCTAssertTrue(app.staticTexts["Trim · Oliver! album"].exists)
+        XCTAssertTrue(app.staticTexts["Group compared"].exists)
+        XCTAssertTrue(app.buttons["Send now"].exists)
+        attach("sheet-mixed", app)
+        app.terminate()
+
+        let deck = launch([])
+        XCTAssertTrue(deck.buttons["deck.notBackedUp"].firstMatch.waitForExistence(timeout: 120))
+        attach("deck-count", deck)
+        deck.terminate()
+
+        launch(["--reset-sort-state", "--skip-auto-open-deck"]).terminate()
     }
 }

@@ -160,6 +160,7 @@ final class AppState: ObservableObject {
             LegacySources.deleteAppFiles()
         }
         let seeded = args.contains("--seed-library")
+        if args.contains("--seed-backup-mix") { BackupMixSeed.writeUnreadableHistory() }
         let journal = seeded
             ? EventJournal(send: EventJournal.fakeSend(offline: args.contains("--offline-events")))
             : EventJournal()
@@ -170,6 +171,7 @@ final class AppState: ObservableObject {
         #endif
         self.journal = journal
         #if DEBUG
+        BackupMixSeed.apply(args.contains("--seed-backup-mix"), journal: journal, context: modelContext)
         // UI-test mode (every UI test launches with --seed-library) must never
         // reach the real Outfits server: inject an uploader (and un-log) that just succeeds.
         // Same for trim replacements (POST /replace would reach the real mirror).
@@ -373,3 +375,39 @@ final class AppState: ObservableObject {
         finish(ranToEnd && remoteRanToEnd)
     }
 }
+
+#if DEBUG
+/// `--seed-backup-mix` (screenshots): one row of each kind waiting, one
+/// problem in the list, and a failed job so two banners stack.
+@MainActor
+enum BackupMixSeed {
+    static func writeUnreadableHistory() {
+        do { try Data("junk\n".utf8).write(to: EventJournal.defaultURL) } catch { fatalError("seed: \(error)") }
+    }
+
+    static func apply(_ seed: Bool, journal: EventJournal, context: ModelContext) {
+        do {
+            for job in try context.fetch(FetchDescriptor<ReconcileConfirmJob>())
+            where job.googleIds == ["seed-backup-mix"] {
+                context.delete(job)
+            }
+            if seed {
+                context.insert(ReconcileConfirmJob(id: UUID(), month: "2024-12", googleIds: ["seed-backup-mix"],
+                                                   phoneIndexes: [], phoneAssetIDs: [], status: "failed"))
+                var drafts: [JournalDraft] = [
+                    .swipe(itemId: "seed-a", monthKey: "2024-12", state: "kept"),
+                    .swipe(itemId: "seed-b", monthKey: "2024-11", state: "markedForDelete"),
+                    .albumDecision(albumId: RemoteAlbumService.oliverAlbumId, mediaKey: "m1", decision: "skip"),
+                    .albumTrim(albumId: RemoteAlbumService.oliverAlbumId, mediaKey: "m1", startSec: 0, endSec: 2),
+                    .group("seed-group", resolved: true),
+                ]
+                for i in drafts.indices { drafts[i].at = EventJournal.isoString(Date().addingTimeInterval(-60)) }
+                try journal.append(drafts)
+            }
+            try context.save()
+        } catch {
+            fatalError("seed: \(error)")
+        }
+    }
+}
+#endif

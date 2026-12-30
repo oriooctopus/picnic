@@ -81,7 +81,7 @@ struct MirrorSyncBannerContent: View {
     private var state: MirrorBannerState { model.state }
 
     var body: some View {
-        VStack {
+        VStack(spacing: 6) {
             Spacer()
             NotBackedUpPill(journal: journal)
             switch state {
@@ -174,28 +174,38 @@ struct MirrorSyncBannerContent: View {
 
 /// "N not backed up", shown while the server has not named something sorted
 /// more than ten seconds ago. Redrawn on a clock because an event becomes late
-/// without anything changing.
-private struct NotBackedUpPill: View {
+/// without anything changing. `compact` (the deck's top row) is icon and number.
+struct NotBackedUpPill: View {
     @ObservedObject var journal: EventJournal
+    var compact = false
     @State private var showingList = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
+            let waiting = journal.waiting().compactMap { EventJournal.date(fromISO: $0.at) }
             if let label = BackupBannerLogic.label(
-                waiting: journal.waiting().compactMap { EventJournal.date(fromISO: $0.at) },
-                unsupplied: journal.unsupplied, problems: journal.problems.count, now: context.date
+                waiting: waiting, unsupplied: journal.unsupplied, problems: journal.problems.count, now: context.date
             ) {
+                let number = BackupBannerLogic.count(waiting: waiting, unsupplied: journal.unsupplied, now: context.date)
+                    ?? journal.problems.count
                 Button { showingList = true } label: {
-                    Label(label, systemImage: "icloud.slash")
+                    Label(compact ? "\(number)" : label, systemImage: "exclamationmark.icloud")
+                        .labelStyle(.titleAndIcon)
                         .font(.caption.bold())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.orange.opacity(0.9)))
+                        .background(Capsule().fill(Color.orange)
+                            .shadow(color: .black.opacity(0.4), radius: 6, y: 2))
+                        // Extra tap height goes above, so the gap to the banner below stays put.
+                        .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .bottom)
+                        .contentShape(Rectangle())
                 }
-                .accessibilityIdentifier("notBackedUpBanner")
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(compact ? "deck.notBackedUp" : "notBackedUpBanner")
             }
         }
+        .fixedSize()
         .sheet(isPresented: $showingList) { NotBackedUpList(journal: journal) }
     }
 }
@@ -203,22 +213,76 @@ private struct NotBackedUpPill: View {
 /// What is still on the phone only, and what the server said it could not take.
 struct NotBackedUpList: View {
     @ObservedObject var journal: EventJournal
+    @Environment(\.dismiss) private var dismiss
+    @State private var sending = false
 
     var body: some View {
-        List {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Not backed up")
+                    .font(.title2.bold())
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    sending = true
+                    Task {
+                        await journal.drain(ignoreBackoff: true)
+                        sending = false
+                    }
+                } label: {
+                    Group {
+                        if sending {
+                            ProgressView().tint(.white)
+                        } else {
+                            icon("arrow.clockwise")
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color(white: 0.18)))
+                }
+                .disabled(sending)
+                .accessibilityLabel("Send now")
+                Button { dismiss() } label: {
+                    icon("xmark")
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Color(white: 0.18)))
+                }
+                .accessibilityLabel("Close")
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 12)
+            list
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.white)
+    }
+
+    private var list: some View {
+        let waiting = journal.waiting()
+        return List {
             if !journal.problems.isEmpty {
                 Section("Problems") {
                     ForEach(journal.problems) { Text($0.reason) }
                 }
             }
-            Section("Waiting") {
-                ForEach(journal.waiting(), id: \.eventId) { event in
-                    HStack {
-                        Text(Self.label(event.kind))
-                        Spacer()
-                        if let date = EventJournal.date(fromISO: event.at) {
-                            Text(date, format: .dateTime.month().day().hour().minute())
-                                .foregroundStyle(.secondary)
+            if !waiting.isEmpty || journal.unsupplied > 0 {
+                Section("Waiting") {
+                    if journal.unsupplied > 0 {
+                        Text("\(journal.unsupplied) missing from server")
+                    }
+                    ForEach(waiting, id: \.eventId) { event in
+                        HStack {
+                            Text(Self.title(event))
+                            Spacer()
+                            if let date = EventJournal.date(fromISO: event.at) {
+                                Text(date, format: .dateTime.month().day().hour().minute())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -227,12 +291,41 @@ struct NotBackedUpList: View {
         .accessibilityIdentifier("notBackedUpList")
     }
 
-    static func label(_ kind: JournalEvent.Kind) -> String {
-        switch kind {
-        case .swipe: "Swipe"
-        case .group: "Group"
-        case .albumDecision: "Album"
-        case .albumTrim: "Trim"
+    /// The choice and what it was about, e.g. "Keep · Dec 2024".
+    static func title(_ event: JournalEvent) -> String {
+        let album = event.albumId.map { $0 == RemoteAlbumService.oliverAlbumId ? RemoteDeckStyle.titleText : $0 } ?? ""
+        switch event.kind {
+        case .swipe:
+            let choice: String
+            switch event.state {
+            case "kept": choice = "Keep"
+            case "skipped": choice = "Skip"
+            case "markedForDelete": choice = "Delete"
+            case "deleted": choice = "Deleted"
+            case "sorted": choice = "Month sorted"
+            case "unsorted": choice = event.itemId?.hasPrefix(EventJournal.monthItemPrefix) == true ? "Month unsorted" : "Undo"
+            default: choice = event.state ?? "?"
+            }
+            return "\(choice) · \(monthName(event.monthKey ?? ""))"
+        case .group:
+            return event.resolved == true ? "Group compared" : "Group reopened"
+        case .albumDecision:
+            let choice = event.decision == "keep" ? "Keep" : event.decision == "skip" ? "Skip" : "Undo"
+            return "\(choice) · \(album)"
+        case .albumTrim:
+            return "Trim · \(album)"
         }
+    }
+
+    /// "2024-12" as "Dec 2024"; anything else as it is.
+    private static func monthName(_ key: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM"
+        guard let date = parser.date(from: key) else { return key }
+        let out = DateFormatter()
+        out.locale = parser.locale
+        out.dateFormat = "MMM yyyy"
+        return out.string(from: date)
     }
 }

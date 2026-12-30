@@ -103,6 +103,9 @@ struct JournalProblem: Codable, Equatable, Identifiable {
     var id: String { eventId }
 }
 
+/// The history file is there but cannot be read right now.
+struct JournalUnavailable: Error {}
+
 /// GET /events/restore.
 struct RestorePayload: Decodable {
     struct Item: Decodable { let state: String; let monthKey: String; let at: String }
@@ -204,7 +207,10 @@ final class EventJournal: ObservableObject {
 
     /// `--reset-sort-state` (UI tests) only.
     nonisolated static func deleteFiles(at url: URL = defaultURL) {
-        for file in [url, stateURL(for: url)] where FileManager.default.fileExists(atPath: file.path) {
+        let folder = url.deletingLastPathComponent()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let asides = names.filter { $0.hasPrefix(url.lastPathComponent + ".corrupt-") }.map(folder.appendingPathComponent)
+        for file in [url, stateURL(for: url)] + asides where FileManager.default.fileExists(atPath: file.path) {
             do { try FileManager.default.removeItem(at: file) } catch {
                 print("EventJournal: could not delete \(file.path): \(error)")
             }
@@ -228,6 +234,12 @@ final class EventJournal: ObservableObject {
     private let drainDelay: TimeInterval?
 
     private(set) var installId = ""
+    /// False while the file cannot be read (launched before the first unlock
+    /// after a reboot). Nothing is written, numbered or sent until it can.
+    private var loaded = false
+    /// False while the held file cannot be read; it must not be overwritten then.
+    private var stateRead = false
+    private static let protection = FileProtectionType.completeUntilFirstUserAuthentication
     /// False until the line naming `installId` is on disk.
     private var installWritten = false
     /// True once every old store has been copied in.
@@ -242,7 +254,11 @@ final class EventJournal: ObservableObject {
     /// Latest `at` on file. ISO strings of one format sort as dates.
     private var newestAt = ""
 
-    @Published private(set) var problems: [JournalProblem] = []
+    /// What the server holds but refused.
+    @Published private var refused: [JournalProblem] = []
+    /// History found on this phone that could not be parsed.
+    @Published private var damage: [JournalProblem] = []
+    var problems: [JournalProblem] { damage + refused }
     @Published private(set) var unsupplied = 0
     /// Bumped whenever what is waiting changes, so the banner redraws.
     @Published private(set) var revision = 0
@@ -279,8 +295,26 @@ final class EventJournal: ObservableObject {
         let counter: Int?
     }
 
+    /// Tries again to read whatever could not be read so far.
+    @discardableResult
+    func ensureLoaded() -> Bool {
+        if !loaded {
+            load()
+            if loaded {
+                revision += 1
+                scheduleDrain(after: drainDelay)
+            }
+        }
+        if loaded && !stateRead { loadState() }
+        return loaded
+    }
+
+    /// A read error leaves everything as it is for a later try: the events in
+    /// that file are still good. Only a file that was read and holds no
+    /// parsable line is set aside.
     private func load() {
         let fm = FileManager.default
+        var badLines = 0
         if fm.fileExists(atPath: url.path) {
             do {
                 var data = try Data(contentsOf: url)
@@ -296,27 +330,37 @@ final class EventJournal: ObservableObject {
                     data = data[..<complete]
                 }
                 var parsed = 0
+                var bad = BadLines()
                 for line in data.split(separator: 0x0A) {
-                    if read(line: Data(line)) { parsed += 1 }
+                    if read(line: Data(line)) { parsed += 1 } else { bad.add(Data(line), after: highestOnFile) }
                 }
-                if parsed == 0 && !data.isEmpty { throw CocoaError(.fileReadCorruptFile) }
+                badLines = bad.count
+                counterFloor = max(counterFloor, bad.floor)
+                if parsed == 0 && !data.isEmpty {
+                    // Kept for recovery; a new install id, so no number is reused.
+                    let aside = url.appendingPathExtension("corrupt-\(Int(now().timeIntervalSince1970 * 1000))")
+                    try fm.moveItem(at: url, to: aside)
+                    badLines = 0
+                } else {
+                    // Sends run while the phone is locked.
+                    let current = try fm.attributesOfItem(atPath: url.path)[.protectionKey] as? FileProtectionType
+                    if current == .complete || current == .completeUnlessOpen {
+                        try fm.setAttributes([.protectionKey: Self.protection], ofItemAtPath: url.path)
+                    }
+                }
             } catch {
-                // Unreadable: keep the file for recovery and begin again under
-                // a new install id, so no sequence number is ever reused.
-                let aside = url.appendingPathExtension("corrupt-\(Int(now().timeIntervalSince1970 * 1000))")
-                print("EventJournal: cannot open \(url.path), keeping it as \(aside.lastPathComponent): \(error)")
-                do { try fm.moveItem(at: url, to: aside) } catch {
-                    // Appends will keep failing loudly, which is the right outcome.
-                    print("EventJournal: could not move the unreadable journal: \(error)")
-                }
+                print("EventJournal: cannot read \(url.path), leaving it for later: \(error)")
                 log = []
                 indexByID = [:]
                 newestAt = ""
                 counterFloor = 0
                 installId = ""
                 importFinished = false
+                return
             }
         }
+        loaded = true
+        findDamage(badLines: badLines)
         if installId.isEmpty {
             installId = UUID().uuidString
         } else {
@@ -329,6 +373,52 @@ final class EventJournal: ObservableObject {
         }
         ServerHeaders.installId = installId
     }
+
+    /// Worked out from what is on disk, so it is still listed after a relaunch.
+    private func findDamage(badLines: Int) {
+        var found: [JournalProblem] = []
+        let folder = url.deletingLastPathComponent()
+        let prefix = url.lastPathComponent + ".corrupt-"
+        do {
+            let files = FileManager.default.fileExists(atPath: folder.path)
+                ? try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(prefix) }.count
+                : 0
+            if files > 0 {
+                found.append(JournalProblem(eventId: "damaged-files", reason: "Unreadable history files: \(files)"))
+            }
+        } catch {
+            found.append(JournalProblem(eventId: "damaged-files", reason: "History folder could not be listed"))
+        }
+        if badLines > 0 {
+            found.append(JournalProblem(eventId: "damaged-lines", reason: "Unreadable history lines: \(badLines)"))
+        }
+        damage = found
+    }
+
+    /// The numbers unparsable lines may have carried, none of which may be
+    /// issued again: the number itself where it can still be read, otherwise
+    /// one each above the highest good line before them.
+    private struct BadLines {
+        var count = 0
+        private var readable = 0
+        private var unnumbered = 0
+        private var before = 0
+
+        mutating func add(_ line: Data, after highest: Int) {
+            count += 1
+            let text = String(decoding: line, as: UTF8.self)
+            if let match = text.firstMatch(of: #/"seq":([0-9]+)/#), let seq = Int(match.1) {
+                readable = max(readable, seq)
+            } else {
+                unnumbered += 1
+                before = highest
+            }
+        }
+
+        var floor: Int { max(readable, unnumbered > 0 ? before + unnumbered : 0) }
+    }
+
+    private var highestOnFile: Int { log.map(\.seq).max() ?? 0 }
 
     private func read(line: Data) -> Bool {
         do {
@@ -380,8 +470,8 @@ final class EventJournal: ObservableObject {
     /// in `problems` (stored, then refused). Those are sent again on every
     /// drain, so a refusal that later clears does clear here.
     private func unapplied() -> [JournalEvent] {
-        let refused = Set(problems.map(\.eventId))
-        return log.filter { !held.contains($0.eventId) || refused.contains($0.eventId) }
+        let ids = Set(refused.map(\.eventId))
+        return log.filter { !held.contains($0.eventId) || ids.contains($0.eventId) }
     }
 
     /// Per photo of an album, the newest decision and trim the server has not
@@ -412,6 +502,7 @@ final class EventJournal: ObservableObject {
     @discardableResult
     func append(_ drafts: [JournalDraft]) throws -> [JournalEvent] {
         guard !drafts.isEmpty else { return [] }
+        guard ensureLoaded() else { throw JournalUnavailable() }
         let events = stamp(drafts)
         try write(lines: events.map { try encodeLine($0) })
         events.forEach(remember)
@@ -424,6 +515,7 @@ final class EventJournal: ObservableObject {
     /// again after a kill half way adds only what is left. `finished` writes
     /// the line that stops later launches from looking again.
     func importDrafts(_ drafts: [JournalDraft], finished: Bool) throws {
+        guard ensureLoaded() else { throw JournalUnavailable() }
         var seen: Set<String> = []
         let new = drafts.filter { draft in
             guard let id = draft.eventId else { return true }
@@ -478,7 +570,8 @@ final class EventJournal: ObservableObject {
         }
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path), !fm.createFile(atPath: url.path, contents: nil) {
+        if !fm.fileExists(atPath: url.path),
+           !fm.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: Self.protection]) {
             throw CocoaError(.fileWriteUnknown)
         }
         let handle = try FileHandle(forWritingTo: url)
@@ -507,22 +600,34 @@ final class EventJournal: ObservableObject {
 
     private func loadState() {
         let stateURL = Self.stateURL(for: url)
-        guard FileManager.default.fileExists(atPath: stateURL.path) else { return }
+        var data: Data?
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            do { data = try Data(contentsOf: stateURL) } catch {
+                print("EventJournal: cannot read the held file yet: \(error)")
+                return
+            }
+        }
+        stateRead = true
+        guard let data else { return }
         do {
-            let state = try JSONDecoder().decode(SavedState.self, from: Data(contentsOf: stateURL))
-            held = Set(state.held)
-            problems = state.problems
-            unsupplied = state.unsupplied
+            let state = try JSONDecoder().decode(SavedState.self, from: data)
+            held.formUnion(state.held)
+            if refused.isEmpty { refused = state.problems }
+            unsupplied = max(unsupplied, state.unsupplied)
+            revision += 1
         } catch {
             // Re-sending everything is safe (the server dedupes by eventId).
-            print("EventJournal: unreadable held file, resending: \(error)")
+            print("EventJournal: unparsable held file, resending: \(error)")
         }
     }
 
     private func saveState() {
+        guard stateRead else { return }
         do {
-            let state = SavedState(held: Array(held), problems: problems, unsupplied: unsupplied)
-            try JSONEncoder().encode(state).write(to: Self.stateURL(for: url), options: .atomic)
+            let state = SavedState(held: Array(held), problems: refused, unsupplied: unsupplied)
+            try JSONEncoder().encode(state).write(
+                to: Self.stateURL(for: url),
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             print("EventJournal: could not save the held ids, they will be re-sent: \(error)")
         }
@@ -545,6 +650,7 @@ final class EventJournal: ObservableObject {
     /// Foreground: the next drain goes out at once, however long the failures
     /// before it had stretched the wait.
     func resetBackoff() {
+        ensureLoaded()
         failures = 0
         retryAfter = nil
     }
@@ -552,6 +658,7 @@ final class EventJournal: ObservableObject {
     /// `ignoreBackoff` is for launch, foreground and network return.
     /// Single-flight: a call made mid-send causes one more pass.
     func drain(ignoreBackoff: Bool = false) async {
+        guard ensureLoaded() else { return }
         if draining {
             rerun = true
             if ignoreBackoff { urgentRerun = true }
@@ -646,6 +753,7 @@ final class EventJournal: ObservableObject {
     private func drainOnce() async throws {
         var sent: Set<String> = []
         var resentMissing = false
+        var renumbered = false
         var failure: Error?
         repeat {
             let batch = Array(unapplied().filter { !sent.contains($0.eventId) }.prefix(Self.batchSize))
@@ -663,8 +771,14 @@ final class EventJournal: ObservableObject {
             apply(reply, to: batch)
 
             if reply.install.installId == installId {
-                if reply.install.highestSeq > highestSeq {
-                    try jumpCounter(to: reply.install.highestSeq, refused: batch)
+                // Once per pass, like the resend below. The server's wording
+                // (lib/events.mjs): "seq N is also used by <id>".
+                let clashed = renumbered ? [] : batch.filter { event in
+                    refused.contains { $0.eventId == event.eventId && $0.reason.contains("is also used") }
+                }
+                if !clashed.isEmpty || reply.install.highestSeq > highestSeq {
+                    try renumber(clashed, above: max(reply.install.highestSeq, highestSeq))
+                    renumbered = renumbered || !clashed.isEmpty
                 }
                 let lost = log.filter { event in
                     event.installId == installId && reply.install.missing.contains {
@@ -702,31 +816,30 @@ final class EventJournal: ObservableObject {
         }
         let named = Set(reply.held)
         held.formUnion(named.filter { indexByID[$0] != nil })
-        let kept = problems.filter { !named.contains($0.eventId) && found[$0.eventId] == nil }
-        problems = kept + found.sorted { $0.key < $1.key }.map { JournalProblem(eventId: $0.key, reason: $0.value) }
+        let kept = refused.filter { !named.contains($0.eventId) && found[$0.eventId] == nil }
+        refused = kept + found.sorted { $0.key < $1.key }.map { JournalProblem(eventId: $0.key, reason: $0.value) }
     }
 
     /// The server has numbers this phone does not remember issuing: it was
     /// restored from an older backup. Numbering jumps past them, on disk before
-    /// anything else is numbered. Events of this batch that the server refused
-    /// were made since the restore under numbers already used; they would lose
-    /// to the older choices, so each is made again as a new event with a new
-    /// number. The old records stay and are no longer listed.
-    private func jumpCounter(to serverHighest: Int, refused batch: [JournalEvent]) throws {
-        let refusedIDs = Set(problems.map(\.eventId))
-        let stale = batch.filter { refusedIDs.contains($0.eventId) && $0.seq <= serverHighest }
-        var seq = serverHighest
-        let again = stale.map { event -> JournalEvent in
+    /// anything else is numbered. An event refused because its number belongs
+    /// to another one is made again as a new event with a new number; left
+    /// alone it would lose to the older choice for good. The old records stay
+    /// and are no longer listed.
+    private func renumber(_ clashed: [JournalEvent], above floor: Int) throws {
+        var seq = floor
+        let again = clashed.map { event -> JournalEvent in
             seq += 1
             var copy = event
             copy.eventId = UUID().uuidString
             copy.seq = seq
             return copy
         }
-        counterFloor = serverHighest
-        try write(lines: [try encodeLine(["counter": serverHighest])] + again.map { try encodeLine($0) })
+        try write(lines: [try encodeLine(["counter": floor])] + again.map { try encodeLine($0) })
+        counterFloor = max(counterFloor, floor)
         again.forEach(remember)
-        problems.removeAll { problem in stale.contains { $0.eventId == problem.eventId } }
+        held.formUnion(clashed.map(\.eventId))
+        refused.removeAll { problem in clashed.contains { $0.eventId == problem.eventId } }
     }
 
     // MARK: Restore

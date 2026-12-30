@@ -41,6 +41,9 @@ final class SortStore: ObservableObject {
     /// The old records could not be read or copied yet. Nothing new may be
     /// numbered until they are, or an old choice would outrank a newer one.
     private var importBlocked = false
+    /// The journal was unreadable at launch, so the store is still to be
+    /// brought up to date from it.
+    private var rebuildPending = false
 
     /// Set when something could not be written or imported; views show "Not saved".
     @Published var saveError: String?
@@ -65,10 +68,10 @@ final class SortStore: ObservableObject {
         )
         guard let journal else { return }
         self.legacy = legacy
-        let storeWasEmpty = stateCache.isEmpty
         importLegacy(legacy, into: journal)
-        // A lost or quarantined SwiftData store is rebuilt from the journal.
-        if storeWasEmpty { rebuild(from: journal) }
+        // The journal is the truth and SwiftData a cache of it: a kill between
+        // the two writes, or a lost store, is made good here.
+        if journal.ensureLoaded() { rebuild(from: journal) } else { rebuildPending = true }
     }
 
     // MARK: Import of pre-journal history
@@ -88,7 +91,12 @@ final class SortStore: ObservableObject {
     /// out the same on every run, so a kill half way just finishes next launch.
     private func importLegacy(_ legacy: LegacySources, into journal: EventJournal) {
         guard !journal.importFinished,
-              legacy.swipeJournalURL != nil || legacy.albumsDirectory != nil else { return }
+              legacy.swipeJournalURL != nil || legacy.albumsDirectory != nil else {
+            // A journal that could not be read at launch may turn out to have
+            // been imported long ago.
+            importBlocked = false
+            return
+        }
         var drafts: [JournalDraft] = []
         var failures: [String] = []
         // Failures a later try can get past. Bad content is only reported.
@@ -189,6 +197,10 @@ final class SortStore: ObservableObject {
     private func requireImport() throws {
         if importBlocked, let journal { importLegacy(legacy, into: journal) }
         if importBlocked { throw OldHistoryNotImported() }
+        if rebuildPending, let journal, journal.ensureLoaded() {
+            rebuildPending = false
+            rebuild(from: journal)
+        }
     }
 
     /// Marks only SwiftData has. With an old journal (`latest`, its newest
@@ -275,13 +287,46 @@ final class SortStore: ObservableObject {
         return out
     }
 
+    /// Applies every journal choice that is newer than its row, or has none. A
+    /// row written later (a server restore) is left alone.
     private func rebuild(from journal: EventJournal) {
         let local = localChoices(journal)
-        guard !local.items.isEmpty || !local.groups.isEmpty || !local.months.isEmpty else { return }
-        for (id, c) in local.items { write(c.state, id: id, monthKey: c.monthKey, at: Self.date(c.at)) }
-        for (key, c) in local.groups { writeGroup(key, resolved: c.resolved) }
-        for (key, c) in local.months { writeMonth(key, sorted: c.sorted, at: Self.date(c.at)) }
-        saveRestored()
+        let items: [String: Date], months: [String: Date], groups: [String: Date]
+        do {
+            items = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<AssetSortRecord>())
+                .map { ($0.assetLocalID, $0.updatedAt) })
+            months = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<MonthSortMeta>())
+                .map { ($0.monthKey, $0.updatedAt) })
+            groups = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<CompareGroupResolution>())
+                .map { ($0.groupKey, $0.resolvedAt) })
+        } catch {
+            saveError = "Restore: \(error)"
+            return
+        }
+        var changed = false
+        for (id, choice) in local.items {
+            let at = Self.date(choice.at)
+            if let row = items[id] { guard at > row else { continue } }
+            else if choice.state == .unsorted { continue }
+            write(choice.state, id: id, monthKey: choice.monthKey, at: at)
+            changed = true
+        }
+        for (key, choice) in local.months {
+            let at = Self.date(choice.at)
+            if let row = months[key], at <= row { continue }
+            writeMonth(key, sorted: choice.sorted, at: at)
+            changed = true
+        }
+        for (key, choice) in local.groups {
+            if let row = groups[key] {
+                guard !choice.resolved, Self.date(choice.at) > row else { continue }
+            } else if !choice.resolved {
+                continue
+            }
+            writeGroup(key, resolved: choice.resolved)
+            changed = true
+        }
+        if changed { saveRestored() }
     }
 
     /// Once per launch: fills in what the server knows and the phone does not.
@@ -289,7 +334,7 @@ final class SortStore: ObservableObject {
     /// server's only if the phone has not decided it. Marks only: nothing is
     /// journaled, deleted, uploaded or queued.
     func restoreFromServer() async {
-        guard let journal else { return }
+        guard let journal, journal.ensureLoaded() else { return }
         let server: RestorePayload
         do { server = try await journal.fetchRestore() } catch {
             print("SortStore: server restore skipped, fetch failed: \(error)")

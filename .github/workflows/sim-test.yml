@@ -86,6 +86,33 @@ jobs:
       # a separate xcodebuild invocation because -only-testing accepts more
       # than one target and this avoids paying for a second macOS runner
       # boot just to run pure-Foundation logic tests.
+      # The real server/queue-server.mjs for PicnicTests/RealServerTests: temp
+      # folders for everything it writes and a token made here.
+      - name: Start a queue server on localhost
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/picnic-e2e"
+          mkdir -p "$D/albums/al1" "$D/albums/al2"
+          echo '[{"mediaKey":"m1","thumbUrl":"http://example.invalid/m1","kind":"video"}]' > "$D/albums/al1/items.json"
+          echo '[{"mediaKey":"m9","thumbUrl":"http://example.invalid/m9"}]' > "$D/albums/al2/items.json"
+          echo '{"m9":"keep"}' > "$D/albums/al2/decisions.json"
+          TOKEN=$(openssl rand -hex 24)
+          echo "$TOKEN" > "$D/token"
+          (cd server && npm ci)
+          HOME="$D" \
+          PICNIC_TOKEN_PATH="$D/token" PICNIC_QUEUE_PATH="$D/queue.jsonl" PICNIC_EVENTS_PATH="$D/events.jsonl" \
+          PICNIC_ALBUMS_DIR="$D/albums" PICNIC_SWIPES_PATH="$D/swipes.jsonl" PICNIC_THUMBS_DIR="$D/thumbs" \
+          PICNIC_RECONCILE_DIR="$D/reconcile" PICNIC_REPLACE_DIR="$D/replace" PICNIC_SIMILARITY_DIR="$D/similarity" \
+          PICNIC_WORKER_LOG_DIR="$D/worker-runs" PICNIC_SUPERAPP_UPLOADS_PATH="$D/superapp.jsonl" \
+          PICNIC_SUPERAPP_RESOLUTIONS_PATH="$D/superapp-resolutions.jsonl" PICNIC_AUTO_DRAIN=0 \
+          nohup node server/queue-server.mjs > "$D/server.log" 2>&1 &
+          for i in $(seq 30); do
+            curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8307/events/status && break
+            sleep 1
+          done
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8307/events/status || { cat "$D/server.log"; exit 1; }
+          echo "TEST_RUNNER_PICNIC_E2E_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
       - name: Run unit + UI smoke tests
         run: |
           cd app
@@ -103,6 +130,10 @@ jobs:
             -derivedDataPath build \
             "${FLAGS[@]}" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Queue server log
+        if: always()
+        run: cat "$RUNNER_TEMP/picnic-e2e/server.log" || true
 
       # XCTAttachment screenshots live inside the .xcresult bundle; export them
       # so a test's `add(XCTAttachment(screenshot:))` reaches the artifact

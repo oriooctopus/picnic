@@ -748,6 +748,12 @@ struct DeckView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
+        // Beside shuffle, over the free space, so the title stays centred.
+        .overlay(alignment: .leading) {
+            NotBackedUpPill(journal: appState.journal, compact: true)
+                .padding(.leading, 76)
+                .padding(.top, 12)
+        }
         .contentShape(Rectangle())
         // Swipe-down-from-the-top exits the deck, same recipe AND same
         // unconditional bare dismiss() as Compare's own header
