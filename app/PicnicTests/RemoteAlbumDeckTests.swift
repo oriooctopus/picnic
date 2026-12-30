@@ -28,6 +28,8 @@ final class RemoteAlbumDeckTests: XCTestCase {
         /// POSTs fail as unreachable once this many have succeeded (0 = all
         /// POSTs fail while the listing GET still works).
         var postsUnreachableAfter: Int?
+        /// POSTs never answer while true: a connection that is up but dead.
+        var holdPosts = false
         /// fetchAlbum waits while true: a slow connection.
         var holdFetch = false
         /// Server-side decisions by item index, on top of k0 being kept.
@@ -65,6 +67,7 @@ final class RemoteAlbumDeckTests: XCTestCase {
         }
 
         func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
+            while holdPosts { try await Task.sleep(nanoseconds: 10_000_000) }
             if unreachable { throw URLError(.notConnectedToInternet) }
             if let limit = postsUnreachableAfter, posted.count >= limit { throw URLError(.timedOut) }
             if failNextPost {
@@ -129,13 +132,67 @@ final class RemoteAlbumDeckTests: XCTestCase {
         XCTAssertEqual(try rig.service.pending(), [], "a sent swipe must leave the outbox")
     }
 
+    /// Dec 29 2026: signal up but dead, dozens of swipes, app killed, and only
+    /// the first ones ever arrived. Every swipe must be on disk as it is made,
+    /// and a fresh launch must send them all: swipes made = swipes stored.
+    func testSwipesOnAHangingConnectionSurviveAnAppKill() async throws {
+        let rig = try await makeRig()
+        rig.client.holdPosts = true
+        defer { rig.client.unreachable = true; rig.client.holdPosts = false }  // ends the hung POST
+        rig.viewModel.markKept()        // k1
+        try await Task.sleep(nanoseconds: 50_000_000)  // k1's POST is now hanging
+        rig.viewModel.markForDelete()   // k2
+        rig.viewModel.markKept()        // k3
+        XCTAssertEqual(try rig.service.pending().map(\.mediaKey), ["k1", "k2", "k3"],
+                       "every swipe must be on disk before the network answers")
+
+        // The kill: nothing in memory survives, only the storage directory.
+        let container = try TestSupport.inMemoryContainer()
+        let store = SortStore(context: container.mainContext)
+        let server = FakeClient()
+        let service = RemoteAlbumService(albumId: server.albumId, client: server,
+                                         storageDirectory: rig.service.storageDirectory)
+        let relaunched = DeckViewModel(remoteAlbum: service, title: "t", sortStore: store)
+        relaunched.isOffline = { false }
+        await relaunched.loadRemote()
+
+        XCTAssertEqual(server.posted.map(\.mediaKey), ["k1", "k2", "k3"])
+        XCTAssertEqual(server.posted.map(\.decision), [.keep, .skip, .keep])
+        XCTAssertEqual(try service.pending(), [])
+    }
+
+    /// Swiped while the listing was still loading: that listing predates the
+    /// swipe, so it must not show the photo as undecided again.
+    func testSwipeSentDuringASlowFetchIsNotShownUndecided() async throws {
+        let rig = try await makeRig()
+        rig.client.holdFetch = true
+        let reopened = rig.reopen()
+        reopened.isOffline = { false }
+        let load = Task { await reopened.loadRemote() }
+        await eventually("saved listing shown") { !reopened.visibleItems.isEmpty && !reopened.isLoadingRemote }
+        try await Task.sleep(nanoseconds: 50_000_000)  // the fetch is now hanging
+        reopened.markKept()  // k1
+        await eventually("k1 sent") { rig.client.posted.count == 1 && reopened.remotePendingCount == 0 }
+
+        rig.client.holdFetch = false
+        await load.value
+
+        XCTAssertEqual(rig.store.state(forID: "gphotos:oliver-album:k1"), .kept)
+        XCTAssertEqual(reopened.remoteCounts?.keep, 2)
+    }
+
+    func testServerErrorKeepsTheSwipeButARefusalDoesNot() {
+        XCTAssertTrue(isUnreachable(RemoteAlbumError.badStatus(500)))
+        XCTAssertFalse(isUnreachable(RemoteAlbumError.badStatus(400)))
+    }
+
     /// Opening the deck with no connection: it must open from the saved
     /// listing, keep swipes made since that listing was saved (sent and
     /// queued), and keep the queue across the reopen until it is sent.
     func testOfflineReopenUsesSavedListingAndKeepsLaterSwipes() async throws {
         let rig = try await makeRig()
         rig.viewModel.markKept()  // k1, sent online, AFTER the listing was saved
-        await eventually("k1 sent") { rig.client.posted.count == 1 }
+        await eventually("k1 sent") { rig.client.posted.count == 1 && rig.viewModel.remotePendingCount == 0 }
         rig.client.unreachable = true
         rig.viewModel.isOffline = { true }
         rig.viewModel.markForDelete()  // k2, queued
@@ -359,7 +416,7 @@ final class RemoteAlbumDeckTests: XCTestCase {
         XCTAssertEqual(rig.store.state(forID: swiped.id), .kept)
         await eventually("keep POSTed to the server") { !rig.client.posted.isEmpty }
         XCTAssertEqual(rig.client.posted.first?.decision, .keep)
-        XCTAssertEqual(rig.viewModel.remoteCounts?.skip, 1, "counts must be replaced by the server's response")
+        await eventually("counts replaced by the server's response") { rig.viewModel.remoteCounts?.skip == 1 }
     }
 
     func testFailedPostRevertsDecisionAndSurfacesError() async throws {

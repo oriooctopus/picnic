@@ -229,7 +229,7 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
     }
 }
 
-/// A decision made while the server was unreachable, waiting to be POSTed.
+/// A decision saved on the phone, waiting for the server to accept it.
 struct PendingRemoteDecision: Codable, Equatable {
     let mediaKey: String
     /// nil = an undo back to undecided.
@@ -238,19 +238,21 @@ struct PendingRemoteDecision: Codable, Equatable {
 
 /// True for a failure that means "could not reach the server" (offline,
 /// timeout, tailnet down), as opposed to the server answering with an error
-/// (`RemoteAlbumError.badStatus`). Only the first kind is queued for later:
-/// a server that answered and refused will refuse again.
+/// (`RemoteAlbumError.badStatus`). Only the first kind stays queued for later:
+/// a server that answered and refused will refuse again. A 5xx is a broken
+/// server, not a refusal, so it counts as the first kind.
 func isUnreachable(_ error: Error) -> Bool {
     if case MirrorClientError.notTheServer = error { return true }
+    if case RemoteAlbumError.badStatus(let code) = error, code >= 500 { return true }
     return error is URLError
 }
 
 /// What DeckViewModel talks to for a remote album.
 ///
 /// Offline support (swiping on the subway): every successful listing is
-/// saved to disk and served instead when the server is unreachable, and a
-/// decision that could not reach the server goes to a durable outbox
-/// (`pending.json`) that `flushPending` POSTs once the server answers again.
+/// saved to disk and served instead when the server is unreachable, and every
+/// decision goes to a durable outbox (`pending.json`) before any network call;
+/// `flushPending` POSTs it and removes each one once the server has answered.
 /// The card images themselves are already on disk via RemoteDisplayCache
 /// (DeckPrefetcher fills it 750 cards ahead while the deck is open online).
 /// A decision the server answered with an error still propagates to the

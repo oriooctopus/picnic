@@ -387,6 +387,7 @@ final class DeckViewModel: ObservableObject {
             }
             await flushRemotePending()
             HangRecorder.shared.mark("loadRemote.flushed")
+            decidedDuringFetch = [:]
             let (snapshot, isCached) = try await remote.load()
             HangRecorder.shared.mark("loadRemote.loaded \(snapshot.items.count) cached=\(isCached)")
             // Unreachable: load() handed back the same saved listing we are
@@ -428,11 +429,14 @@ final class DeckViewModel: ObservableObject {
                                        undecided: snapshot.items.count - keep - skip,
                                        downloaded: snapshot.counts.downloaded)
         } else {
-            // Server states, then still-queued swipes on top (later pairs
-            // win in seedStates). One batched write: see seedStates.
+            // Server states, then on top (later pairs win in seedStates) the
+            // swipes this listing predates: still queued, or made while it was
+            // being fetched (sent or not). One batched write: see seedStates.
             var seeds = snapshot.items.map { (id: $0.id, state: Self.sortState($0.decision)) }
             let byKey = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.mediaKey, $0) })
-            for entry in try remote.pending() {
+            var newer = decidedDuringFetch
+            for entry in try remote.pending() { newer[entry.mediaKey] = entry }
+            for entry in newer.values {
                 guard let item = byKey[entry.mediaKey] else { continue }
                 seeds.append((item.id, Self.sortState(entry.decision)))
                 counts = counts.applying(entry.decision, replacing: item.decision)
@@ -466,37 +470,50 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
-    /// Sends swipes queued while offline (on open, on every reconnect, and
-    /// after any online swipe succeeds, which covers a server that was down
-    /// while the phone stayed online: no reconnect event fires for that).
+    /// Sends everything in the outbox: after every online swipe, on open, and
+    /// on every reconnect. One flush runs at a time (two would POST the same
+    /// entry twice); a call during one waits for it and makes it go round
+    /// again, so a swipe queued as it finishes is not left behind.
     /// Once the queue is empty the server's counts replace the local
     /// estimate (while some are still queued, the server's counts would
-    /// leave those out). If the server rejected any, the listing is reloaded
-    /// so their states and the counter come back from server truth, with the
-    /// error shown, the same outcome as a failed online swipe.
+    /// leave those out). If the server rejected any, they go back to undecided
+    /// and the listing is reloaded so states and counter come from server
+    /// truth, with the error shown.
     func flushRemotePending() async {
-        guard let remote, !isFlushingRemote else { return }
-        // Guards against the open-time flush and a reconnect flush running
-        // at once and POSTing the same entry twice.
-        isFlushingRemote = true
-        defer { isFlushingRemote = false }
-        var rejectedMessages: [String] = []
-        do {
-            guard try !remote.pending().isEmpty else { return remotePendingCount = 0 }
-            let (counts, rejected) = try await remote.flushPending()
-            let after = try remote.pending()
-            remotePendingCount = after.count
-            if let counts, after.isEmpty { remoteCounts = counts }
-            rejectedMessages = rejected.map(\.message)
-        } catch {
-            remoteError = "Couldn't send saved swipes: \(error)"
+        guard let remote else { return }
+        flushAgain = true
+        if let flushTask { return await flushTask.value }
+        let task = Task {
+            var rejected: [(entry: PendingRemoteDecision, message: String)] = []
+            while flushAgain {
+                flushAgain = false
+                do {
+                    let result = try await remote.flushPending()
+                    rejected += result.rejected
+                    remotePendingCount = try remote.pending().count
+                    if let counts = result.counts, remotePendingCount == 0 { remoteCounts = counts }
+                } catch {
+                    remoteError = "Couldn't send saved swipes: \(error)"
+                }
+            }
+            flushTask = nil  // before the reload below, which flushes again
+            guard !rejected.isEmpty else { return }
+            for (entry, _) in rejected {
+                decidedDuringFetch[entry.mediaKey] = nil
+                guard let item = orderedItems.first(where: { $0.remoteItem?.mediaKey == entry.mediaKey }) else { continue }
+                sortStore.setState(.unsorted, forID: item.id, monthKey: monthKey, recordsActivity: false)
+                undoStack.removeAll { $0.changes.contains { $0.assetID == item.id } }
+            }
+            await loadRemote()
+            remoteError = rejected.map(\.message).joined(separator: "\n")
         }
-        guard !rejectedMessages.isEmpty else { return }
-        isFlushingRemote = false  // loadRemote flushes again (now without the rejected ones)
-        await loadRemote()
-        remoteError = rejectedMessages.joined(separator: "\n")
+        flushTask = task
+        await task.value
     }
-    private var isFlushingRemote = false
+    private var flushTask: Task<Void, Never>?
+    private var flushAgain = false
+    /// Latest decision per mediaKey made since the last listing fetch began.
+    private var decidedDuringFetch: [String: PendingRemoteDecision] = [:]
 
     /// The saved kept-range of a remote video (this session's save, else the
     /// server's), nil when untrimmed or not a remote video.
@@ -903,62 +920,31 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
-    /// POSTs a remote decision (nil = back to undecided, from an undo). If
-    /// the server is unreachable the decision goes to the durable outbox and
-    /// is sent on reconnect (`flushRemotePending`). If the server ANSWERS
-    /// with an error the cache goes back to `previous` and the deck to that
-    /// item, with the error in `remoteError` (an alert): the server is the
-    /// source of truth, so the UI must not keep a decision it refused.
-    /// `onRevert` undoes the caller's undo-stack change. Sends run one after
-    /// another so an undo can never reach the server before the swipe it
-    /// reverses.
+    /// Saves a remote decision (nil = back to undecided, from an undo) to the
+    /// on-disk outbox, then sends the outbox if online. LOAD-BEARING order:
+    /// disk first, always. Swipes used to be POSTed first and saved only when
+    /// that POST failed, each waiting in memory behind the one before; on a
+    /// connection that was up but dead (10 s timeout per swipe) killing the
+    /// app lost every swipe still waiting (Dec 29 2026).
+    /// `onRevert` undoes the caller's undo-stack change if the save fails.
     private func sendRemote(_ decision: RemoteDecision?, for item: DeckItem, replacing previous: SortState,
                             onRevert: @escaping () -> Void) {
         guard let remote, let remoteItem = item.remoteItem else { return }
-        let label = decision?.rawValue ?? "undo"
-        func revert(_ message: String) {
+        do {
+            try remote.enqueue(decision, mediaKey: remoteItem.mediaKey)
+            decidedDuringFetch[remoteItem.mediaKey] = .init(mediaKey: remoteItem.mediaKey, decision: decision)
+            remotePendingCount = try remote.pending().count
+            remoteCounts = remoteCounts?.applying(decision, replacing: Self.remoteDecision(previous))
+        } catch {
             sortStore.setState(previous, forID: item.id, monthKey: monthKey, recordsActivity: false)
             refresh(follow: item.id)
             onRevert()
-            remoteError = message
+            remoteError = "Couldn't save \(decision?.rawValue ?? "undo"): \(error)"
+            return
         }
-        // Offline (known up front, or found out from the POST): the change
-        // stays and goes to the outbox; the counter moves locally. Skipping
-        // the POST when already offline avoids a timeout wait per swipe.
-        func queue() {
-            do {
-                try remote.enqueue(decision, mediaKey: remoteItem.mediaKey)
-                remotePendingCount = try remote.pending().count
-                let was: RemoteDecision? = previous == .kept ? .keep : previous == .skipped ? .skip : nil
-                remoteCounts = remoteCounts?.applying(decision, replacing: was)
-            } catch {
-                revert("Couldn't save \(label) offline: \(error)")
-            }
-        }
-        if isOffline() { return queue() }
-        let prior = remoteSendTail
-        remoteSendTail = Task {
-            await prior?.value
-            do {
-                // An older decision for this item still waits in the outbox
-                // (e.g. a keep, now being undone): replace it there, or it
-                // would be sent after this one.
-                if try remote.pending().contains(where: { $0.mediaKey == remoteItem.mediaKey }) {
-                    queue()
-                    await flushRemotePending()
-                    return
-                }
-                remoteCounts = try await remote.decide(mediaKey: remoteItem.mediaKey, decision)
-                // The server is reachable again: send anything queued earlier.
-                if remotePendingCount > 0 { await flushRemotePending() }
-            } catch where isUnreachable(error) {
-                queue()
-            } catch {
-                revert("Couldn't save \(label): \(error)")
-            }
-        }
+        // Skipping the POST when known offline avoids a pointless timeout.
+        if !isOffline() { Task { await flushRemotePending() } }
     }
-    private var remoteSendTail: Task<Void, Never>?
 
     /// Marks every still-unsorted photo before the current one (in deck
     /// order) as kept, as one undo batch. The current photo stays unsorted.
