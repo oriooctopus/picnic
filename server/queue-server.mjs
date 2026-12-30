@@ -10,6 +10,7 @@ import { JobQueue, STATUSES, replaceJobId } from './lib/queue.mjs';
 import { loadToken, checkBearerAuth, tokensMatch } from './lib/auth.mjs';
 import { createAutoDrain, createCdpProbe, createWorkerSpawn, isAutoDrainEnabled } from './lib/autodrain.mjs';
 import { SwipeLog } from './lib/swipes.mjs';
+import { EventLog } from './lib/events.mjs';
 import { ReconcileStore, sectionForCameraModel } from './lib/reconcile.mjs';
 import { AlbumStore, ID_RE, defaultAlbumsDir } from './lib/album.mjs';
 import { SuperappUploads, RESOLVE_ACTIONS } from './lib/superapp-uploads.mjs';
@@ -161,6 +162,7 @@ function readJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
       try {
         resolve(parseBody(data));
       } catch (e) {
+        e.rawText = data;
         reject(e);
       }
     });
@@ -451,6 +453,23 @@ export function createApp({
   uploadTimeoutMs = 6 * 60 * 60_000,
   uploadIdleTimeoutMs = 10 * 60_000,
 } = {}) {
+  // Read per app (not at import) so a restart replays the file and repairs the album projections.
+  // Default is events.jsonl beside the queue, i.e. ~/.local/share/picnic/events.jsonl.
+  const eventLog = new EventLog({
+    path: process.env.PICNIC_EVENTS_PATH || join(dirname(QUEUE_PATH), 'events.jsonl'),
+    albumsRoot: defaultAlbumsDir,
+  });
+
+  /** Body of an old album route; one that is not JSON is still kept raw before its 400. */
+  const readLegacyBody = async (req, kind, albumId, mediaKey) => {
+    try {
+      return await readJsonBody(req);
+    } catch (e) {
+      if (e.rawText !== undefined) eventLog.appendLegacy(kind, albumId, mediaKey, { rawText: e.rawText });
+      throw e;
+    }
+  };
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host}`);
@@ -461,6 +480,15 @@ export function createApp({
         const timer = setTimeout(() => { if (!req.complete) req.socket.destroy(); }, requestTimeoutMs);
         req.once('close', () => clearTimeout(timer));
         req.once('end', () => clearTimeout(timer));
+      }
+
+      // A build too old to report its sequence numbers still shows up in /events/status.
+      if (req.headers['user-agent']?.startsWith('Picnic/') && !req.headers['x-picnic-install']) {
+        const token = loadToken(TOKEN_PATH);
+        const queryToken = url.searchParams.get('token');
+        if (checkBearerAuth(req, token) || (queryToken && tokensMatch(queryToken, token))) {
+          eventLog.recordOldBuild(req.headers['user-agent']);
+        }
       }
 
       if (req.method === 'GET' && url.pathname === '/health') {
@@ -733,6 +761,26 @@ export function createApp({
         return send(res, 200, { items: swipes.latest() });
       }
 
+      // ----- Durable event log (lib/events.mjs) -----------------------------
+      if (req.method === 'POST' && url.pathname === '/events') {
+        if (!requireAuth(req, res)) return;
+        const body = await readJsonBody(req, MAX_SIMILARITY_UPLOAD_BYTES);
+        if (typeof body?.install?.installId !== 'string' || !body.install.installId || !Array.isArray(body.events)) {
+          return send(res, 400, { error: 'install (with installId) and events (an array) are required' });
+        }
+        const receipt = eventLog.receive(body.install, body.events);
+        console.log(`events: held ${receipt.held.length}, problems ${receipt.problems.length}, missing ${receipt.install.missingCount}`);
+        return send(res, 200, receipt);
+      }
+      if (req.method === 'GET' && url.pathname === '/events/restore') {
+        if (!requireAuth(req, res)) return;
+        return send(res, 200, eventLog.restore(swipes.events));
+      }
+      if (req.method === 'GET' && url.pathname === '/events/status') {
+        if (!requireAuth(req, res)) return;
+        return send(res, 200, eventLog.status());
+      }
+
       // ----- Compare-similarity ground-truth routes -------------------------
       // month / key are validated (MONTH_RE / KEY_RE) before any path join.
       if (req.method === 'POST' && url.pathname === '/similarity/upload') {
@@ -849,21 +897,26 @@ export function createApp({
           if (!requireAuth(req, res)) return;
           const body = await readJsonBody(req);
           if (!Array.isArray(body.items)) return send(res, 400, { error: 'items must be an array' });
+          let result;
           try {
-            return send(res, 200, albumStore(albumId).ingestItems(body.items));
+            result = albumStore(albumId).ingestItems(body.items);
           } catch (e) {
             return send(res, 400, { error: e.message });
           }
+          eventLog.projectAlbum(albumId); // events that were waiting for these items
+          return send(res, 200, result);
         }
         if (req.method === 'POST' && sub === 'decision' && !mediaKey) {
           if (!requireAuth(req, res)) return;
-          const body = await readJsonBody(req);
+          const body = await readLegacyBody(req, 'albumDecision', albumId);
+          eventLog.appendLegacy('albumDecision', albumId, body?.mediaKey, body);
           if (typeof body.mediaKey !== 'string' || !ID_RE.test(body.mediaKey)) {
             return send(res, 400, { error: 'mediaKey must match [A-Za-z0-9_-]+' });
           }
           try {
             const store = albumStore(albumId);
             store.setDecision(body.mediaKey, body.decision);
+            eventLog.project(albumId, body.mediaKey, 'albumDecision');
             return send(res, 200, { ok: true, counts: store.counts() });
           } catch (e) {
             return send(res, 400, { error: e.message });
@@ -871,14 +924,17 @@ export function createApp({
         }
         if (req.method === 'POST' && sub === 'trim' && mediaKey) {
           if (!requireAuth(req, res)) return;
+          const body = await readLegacyBody(req, 'albumTrim', albumId, mediaKey);
+          eventLog.appendLegacy('albumTrim', albumId, mediaKey, body);
           if (!ID_RE.test(mediaKey)) return send(res, 400, { error: 'mediaKey must match [A-Za-z0-9_-]+' });
-          const body = await readJsonBody(req);
           const store = albumStore(albumId);
           // Probe the cached mp4 (if any) so an end past the real duration is
           // refused; a probe failure is a 500 on purpose, not a skipped check.
           const durationSec = store.hasVideo(mediaKey) ? await probeDurationSec(store.videoPath(mediaKey)) : undefined;
           try {
-            return send(res, 200, { ok: true, trim: store.setTrim(mediaKey, body.startSec, body.endSec, durationSec) });
+            const trim = store.setTrim(mediaKey, body.startSec, body.endSec, durationSec);
+            eventLog.project(albumId, mediaKey, 'albumTrim');
+            return send(res, 200, { ok: true, trim });
           } catch (e) {
             return send(res, 400, { error: e.message });
           }
