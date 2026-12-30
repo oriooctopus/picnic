@@ -95,7 +95,13 @@ final class AppState: ObservableObject {
         }
         // Same persistence story for offline-only mode: left on by one test it
         // would hide every undownloaded item from all later tests' decks.
-        if args.contains("--clear-warm-copies") { WarmThumbCache.removeAll() }
+        // A card with a warm copy counts as on the phone, so a simulated iCloud
+        // state is only real with none: an earlier UI test in the same install
+        // (BackupBannerUITests) otherwise leaves copies that hide it.
+        // Cleared here, before any --prewarm-library run in bootstrap().
+        let simulatesICloud = ThumbnailLoader.simulateUndownloaded || ThumbnailLoader.simulateICloudLowRes
+            || ThumbnailLoader.simulateICloudDownloading
+        if args.contains("--clear-warm-copies") || simulatesICloud { WarmThumbCache.removeAll() }
         if args.contains("--reset-offline-only") {
             UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey)
         }
