@@ -140,6 +140,17 @@ test('restore: an empty phone gets back every item, group and album decision', a
   assert.equal(r.groups.g1.resolved, true); assert.equal(r.albums.alb.decisions.p3.decision, 'keep');
 });
 
+test('restore carries what another phone finds the photo by, from the newest record that has it', async () => {
+  const asset = (pixelWidth) => ({ creationDate: '2025-05-01T10:00:00.000Z', pixelWidth, pixelHeight: 3, mediaType: 1 });
+  await send('AS', [ev('AS', 1, { itemId: 'photo', asset: asset(1) }), ev('AS', 2, { itemId: 'photo', asset: asset(2) }),
+    ev('AS', 3, { itemId: 'photo', state: 'skipped' }), ev('AS', 4, { itemId: 'bare' }),
+    ev('AS', 5, { itemId: 'partial', asset: { pixelWidth: 4 } })]);
+  const { items } = (await call('GET', '/events/restore')).body;
+  assert.equal(items.photo.state, 'skipped');
+  assert.deepEqual(items.photo.asset, asset(2));
+  assert.deepEqual([Object.keys(items.bare), Object.keys(items.partial)], [['state', 'monthKey', 'at'], ['state', 'monthKey', 'at']]);
+});
+
 test('a swipe already sent by an old build is still counted when the new build re-sends it with a number', async () => {
   await call('POST', '/swipes', { events: [{ eventId: 'H-1', itemId: 'h', monthKey: '2026-11', state: 'kept', at: new Date(1.7e12).toISOString() }] });
   const r = await send('H', [ev('H', 1, { itemId: 'h' })]);

@@ -271,6 +271,14 @@ struct NotBackedUpList: View {
                     ForEach(journal.problems) { Text($0.reason) }
                 }
             }
+            if journal.choicesWithoutPhoto > 0 {
+                HStack {
+                    Text("No photo")
+                    Spacer()
+                    Text("\(journal.choicesWithoutPhoto)")
+                        .foregroundStyle(.secondary)
+                }
+            }
             if !waiting.isEmpty || journal.unsupplied > 0 {
                 Section("Waiting") {
                     if journal.unsupplied > 0 {

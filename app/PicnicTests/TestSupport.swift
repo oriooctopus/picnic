@@ -2,6 +2,14 @@ import XCTest
 import SwiftData
 @testable import Picnic
 
+/// Shared with a `@Sendable` closure that runs one at a time.
+final class Counter: @unchecked Sendable { var count = 0 }
+
+extension RestoreLibrary {
+    /// Restoring onto the phone that made the choices: every id is here.
+    static let everyID = RestoreLibrary(present: { $0 }, all: { [] })
+}
+
 enum TestSupport {
     /// A tiny image to save as a WarmThumbCache copy.
     static func pixel() -> UIImage {

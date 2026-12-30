@@ -25,7 +25,7 @@ final class RealServerTests: XCTestCase {
     private func store(_ journal: EventJournal) throws -> SortStore {
         let container = try TestSupport.inMemoryContainer()
         containers.append(container)
-        return SortStore(context: container.mainContext, journal: journal, legacy: .none)
+        return SortStore(context: container.mainContext, journal: journal, legacy: .none, library: .everyID)
     }
 
     private func tempDir() throws -> URL {

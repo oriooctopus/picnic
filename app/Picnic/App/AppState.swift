@@ -214,18 +214,19 @@ final class AppState: ObservableObject {
     func bootstrap() async {
         HangRecorder.shared.mark("bootstrap.start")
         defer { HangRecorder.shared.mark("bootstrap.end") }
-        // Merge what the server holds, once per launch. Off the launch path (a
-        // fetch timeout must not delay the UI); SortStore republishes when it lands.
-        // UI tests skip it: their fake has nothing to give back.
-        if !ProcessInfo.processInfo.arguments.contains("--seed-library") {
-            Task { [sortStore] in await sortStore.restoreFromServer() }
-        }
         // The job-side sequence (listen for network, settle armed jobs, first
         // drain, or just allow foreground drains without photo access) lives in
         // JobRuntime.bootstrap, which is tested; only the library work is here.
         await jobs.bootstrap(
-            requestAuthorization: { [photoLibrary] in
+            requestAuthorization: { [photoLibrary, sortStore] in
                 await photoLibrary.requestAuthorization()
+                // Merge what the server holds, once per launch, after the access
+                // prompt: matching another phone's choices reads the library. Off
+                // the launch path (a fetch timeout must not delay the UI).
+                // UI tests skip it: their fake has nothing to give back.
+                if !ProcessInfo.processInfo.arguments.contains("--seed-library") {
+                    Task { await sortStore.restoreFromServer() }
+                }
                 return photoLibrary.authorizationStatus
             },
             settleLibrary: { [self] in await settleLibrary() }

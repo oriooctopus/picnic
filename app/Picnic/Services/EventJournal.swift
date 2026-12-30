@@ -7,7 +7,7 @@ import Foundation
 struct JournalEvent: Codable, Equatable {
     enum Kind: String, Codable { case swipe, group, albumDecision, albumTrim }
 
-    struct Asset: Codable, Equatable {
+    struct Asset: Codable, Hashable {
         let creationDate: String?
         let pixelWidth: Int
         let pixelHeight: Int
@@ -108,7 +108,7 @@ struct JournalUnavailable: Error {}
 
 /// GET /events/restore.
 struct RestorePayload: Decodable {
-    struct Item: Decodable { let state: String; let monthKey: String; let at: String }
+    struct Item: Decodable { let state: String; let monthKey: String; let at: String; let asset: JournalEvent.Asset? }
     struct Group: Decodable { let resolved: Bool; let at: String }
     struct Decision: Decodable { let decision: String?; let at: String }
     struct Album: Decodable { let decisions: [String: Decision] }
@@ -217,13 +217,13 @@ final class EventJournal: ObservableObject {
         }
     }
 
-    private static let isoFormatter: ISO8601DateFormatter = {
+    private nonisolated(unsafe) static let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
 
-    static func isoString(_ date: Date) -> String { isoFormatter.string(from: date) }
+    nonisolated static func isoString(_ date: Date) -> String { isoFormatter.string(from: date) }
     static func date(fromISO s: String) -> Date? { isoFormatter.date(from: s) }
 
     let url: URL
@@ -260,6 +260,8 @@ final class EventJournal: ObservableObject {
     @Published private var damage: [JournalProblem] = []
     var problems: [JournalProblem] { damage + refused }
     @Published private(set) var unsupplied = 0
+    /// Choices the last restore could not tie to exactly one photo here.
+    @Published var choicesWithoutPhoto = 0
     /// Bumped whenever what is waiting changes, so the banner redraws.
     @Published private(set) var revision = 0
 

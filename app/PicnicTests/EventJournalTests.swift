@@ -172,10 +172,11 @@ final class EventJournalTests: XCTestCase {
     }
 
     private func store(_ journal: EventJournal, legacy: LegacySources = .none,
-                       container: ModelContainer? = nil) throws -> SortStore {
+                       container: ModelContainer? = nil,
+                       library: RestoreLibrary = .everyID) throws -> SortStore {
         let c = try container ?? TestSupport.inMemoryContainer()
         containers.append(c)
-        return SortStore(context: c.mainContext, journal: journal, legacy: legacy)
+        return SortStore(context: c.mainContext, journal: journal, legacy: legacy, library: library)
     }
 
     private func ids(_ j: EventJournal) -> Set<String> { Set(j.events().map(\.eventId)) }
@@ -567,6 +568,97 @@ final class EventJournalTests: XCTestCase {
         XCTAssertFalse(s.isMonthManuallySorted("2026-02"))
         XCTAssertFalse(s.isGroupResolved("g"))
         XCTAssertEqual(s.state(forID: "gphotos:al:m"), .kept)
+    }
+
+    // MARK: restore onto another phone
+
+    private func photo(_ second: Int, width: Int = 30) -> JournalEvent.Asset {
+        .init(creationDate: "2026-01-01T00:00:0\(second).000Z", pixelWidth: width, pixelHeight: 40, mediaType: 1)
+    }
+
+    private func restored(_ items: [String: JournalEvent.Asset?], state: String = "kept") {
+        var body: [String: Any] = [:]
+        for (id, asset) in items {
+            var item: [String: Any] = ["state": state, "monthKey": "2026-01", "at": "2026-01-05T00:00:00.000Z"]
+            if let asset {
+                item["asset"] = ["creationDate": asset.creationDate!, "pixelWidth": asset.pixelWidth,
+                                 "pixelHeight": asset.pixelHeight, "mediaType": asset.mediaType]
+            }
+            body[id] = item
+        }
+        server.restoreBody = ["items": body, "groups": [:], "albums": [:]]
+    }
+
+    /// A phone holding `photos`; `scans` counts full reads of its library.
+    private func phone(_ photos: [String: JournalEvent.Asset], scans: Counter = Counter()) -> RestoreLibrary {
+        RestoreLibrary(present: { $0.intersection(photos.keys) },
+                       all: { scans.count += 1; return photos.map { (id: $0.key, asset: $0.value) } })
+    }
+
+    func testRestoreOnTheSamePhoneMatchesNothing() async throws {
+        restored(["a": photo(1)])
+        let scans = Counter()
+        let j = journal()
+        let s = try store(j, library: phone(["a": photo(1), "twin": photo(1)], scans: scans))
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "a"), .kept)
+        XCTAssertEqual(s.state(forID: "twin"), .unsorted)
+        XCTAssertEqual(scans.count, 0)
+        XCTAssertEqual(j.choicesWithoutPhoto, 0)
+    }
+
+    func testRestoreOnANewPhoneFindsEachPhotoByTimeAndSize() async throws {
+        restored(["old-a": photo(1), "old-b": photo(2), "old-cropped": photo(3, width: 99)])
+        server.restoreBody["groups"] = ["old-a|old-b": ["resolved": true, "at": "2026-01-05T00:00:00.000Z"]]
+        let j = journal()
+        let s = try store(j, library: phone(["new-a": photo(1), "new-b": photo(2), "new-c": photo(3)]))
+        for _ in 0..<2 {
+            await s.restoreFromServer()
+            XCTAssertEqual(s.state(forID: "new-a"), .kept)
+            XCTAssertEqual(s.state(forID: "new-b"), .kept)
+            XCTAssertEqual(s.state(forID: "new-c"), .unsorted)
+            XCTAssertEqual(s.state(forID: "old-a"), .unsorted)
+            XCTAssertTrue(s.isGroupResolved("new-a|new-b"))
+            XCTAssertEqual(j.choicesWithoutPhoto, 1, "the cropped one, on every launch")
+        }
+        XCTAssertEqual(j.events().count, 0, "a restore is not a sorting action")
+    }
+
+    func testRestoreNeverGuessesBetweenPhotosWithTheSameTimeAndSize() async throws {
+        restored(["old-a": photo(1), "old-b": photo(1), "old-c": photo(2)])
+        let j = journal()
+        let s = try store(j, library: phone(["x": photo(1), "y": photo(1), "z": photo(2), "w": photo(2)]))
+        await s.restoreFromServer()
+        for id in ["x", "y", "z", "w"] { XCTAssertEqual(s.state(forID: id), .unsorted, id) }
+        XCTAssertEqual(j.choicesWithoutPhoto, 3)
+    }
+
+    func testTwoChoicesForOnePhotoAreNeitherWritten() async throws {
+        restored(["old-a": photo(1), "old-b": photo(1)])
+        let j = journal()
+        let s = try store(j, library: phone(["x": photo(1)]))
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "x"), .unsorted)
+        XCTAssertEqual(j.choicesWithoutPhoto, 2)
+    }
+
+    func testAChoiceMadeOnTheNewPhoneBeatsTheMatchedOne() async throws {
+        restored(["old-a": photo(1)])
+        let j = journal()
+        let s = try store(j, library: phone(["new-a": photo(1)]))
+        try s.setState(.skipped, forID: "new-a", monthKey: "2026-01")
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "new-a"), .skipped)
+        XCTAssertEqual(j.choicesWithoutPhoto, 0)
+    }
+
+    func testRestoreAnswerWithoutAssetIsCountedNotGuessed() async throws {
+        restored(["old-a": nil])
+        let j = journal()
+        let s = try store(j, library: phone(["new-a": photo(1)]))
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "new-a"), .unsorted)
+        XCTAssertEqual(j.choicesWithoutPhoto, 1)
     }
 
     // MARK: added after review

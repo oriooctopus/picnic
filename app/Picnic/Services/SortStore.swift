@@ -3,11 +3,49 @@ import Foundation
 import SwiftData
 import Photos
 
+/// The photo library as a restore sees it. Both answers are nil without photo
+/// access, when nothing can be said about which photos are here.
+struct RestoreLibrary: Sendable {
+    /// Which of these ids are in the library.
+    var present: @Sendable (Set<String>) -> Set<String>?
+    /// Every item, with what travels with it from phone to phone.
+    var all: @Sendable () -> [(id: String, asset: JournalEvent.Asset)]?
+
+    static let photos = RestoreLibrary(
+        present: { ids in
+            guard canRead else { return nil }
+            var out: Set<String> = []
+            PHAsset.fetchAssets(withLocalIdentifiers: Array(ids), options: nil)
+                .enumerateObjects { asset, _, _ in out.insert(asset.localIdentifier) }
+            return out
+        },
+        all: {
+            guard canRead else { return nil }
+            var out: [(id: String, asset: JournalEvent.Asset)] = []
+            PHAsset.fetchAssets(with: nil)
+                .enumerateObjects { asset, _, _ in out.append((asset.localIdentifier, .of(asset))) }
+            return out
+        })
+
+    private static var canRead: Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        return status == .authorized || status == .limited
+    }
+}
+
+extension JournalEvent.Asset {
+    static func of(_ asset: PHAsset) -> Self {
+        Self(creationDate: asset.creationDate.map(EventJournal.isoString),
+             pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight, mediaType: asset.mediaType.rawValue)
+    }
+}
+
 /// Owns all per-asset / per-month persisted state: sort marks, manual
 /// "mark sorted" overrides, the streak counter, and resolved compare groups.
 @MainActor
 final class SortStore: ObservableObject {
     private let context: ModelContext
+    private let library: RestoreLibrary
     @Published var streakCount: Int = 0
 
     /// `state(for:)` and `isGroupResolved(_:)` are called from view bodies —
@@ -48,8 +86,10 @@ final class SortStore: ObservableObject {
     /// Set when something could not be written or imported; views show "Not saved".
     @Published var saveError: String?
 
-    init(context: ModelContext, journal: EventJournal? = nil, legacy: LegacySources = .none) {
+    init(context: ModelContext, journal: EventJournal? = nil, legacy: LegacySources = .none,
+         library: RestoreLibrary = .photos) {
         self.context = context
+        self.library = library
         self.journal = journal
         let streak = try? fetchOrCreateStreak()
         streakCount = streak?.count ?? 0
@@ -239,8 +279,10 @@ final class SortStore: ObservableObject {
 
     // MARK: Restore
 
+    private static let albumIDPrefix = "gphotos:"
+
     private static func albumItemID(_ albumId: String, _ mediaKey: String) -> String {
-        "gphotos:\(albumId):\(mediaKey)"
+        "\(albumIDPrefix)\(albumId):\(mediaKey)"
     }
 
     private static func sortState(forDecision decision: String?) -> SortState {
@@ -336,6 +378,11 @@ final class SortStore: ObservableObject {
     /// The newer of the two wins; an item the journal never mentions takes the
     /// server's only if the phone has not decided it. Marks only: nothing is
     /// journaled, deleted, uploaded or queued.
+    ///
+    /// Another phone's choice carries that phone's photo id. It is moved to the
+    /// photo here with the same capture time, pixel size and media type, only
+    /// when exactly one photo and one choice have them. A photo cropped since it
+    /// was sorted has a new size, so its choice stays undecided and is counted.
     func restoreFromServer() async {
         guard let journal, journal.ensureLoaded() else { return }
         let server: RestorePayload
@@ -343,7 +390,8 @@ final class SortStore: ObservableObject {
             print("SortStore: server restore skipped, fetch failed: \(error)")
             return
         }
-        // Read after the await, so a swipe made during the fetch counts.
+        let photos = await matchPhotos(server, journal)
+        // Read after the awaits, so a swipe made during them counts.
         let local = localChoices(journal)
         var changed = false
         func take(_ serverAt: String, over localAt: String?, undecided: Bool) -> Bool {
@@ -372,8 +420,29 @@ final class SortStore: ObservableObject {
             }
         }
         for (id, (state, month, at)) in states
-        where take(at, over: local.items[id]?.at, undecided: self.state(forID: id) == .unsorted) {
+        where !photos.foreign.contains(id)
+            && take(at, over: local.items[id]?.at, undecided: self.state(forID: id) == .unsorted) {
             write(state, id: id, monthKey: month, at: Self.date(at))
+            changed = true
+        }
+        // A photo here with a choice of its own, or one the server names by this
+        // phone's id, is never written over.
+        for (old, new) in photos.renamed
+        where server.items[new] == nil && local.items[new] == nil && self.state(forID: new) == .unsorted {
+            guard let (state, month, at) = states[old] else { continue }
+            write(state, id: new, monthKey: month, at: Self.date(at))
+            changed = true
+        }
+        // A compare group is keyed by its members' ids, so it moves with them.
+        for (key, group) in server.groups where group.resolved {
+            let members = key.split(separator: "|").map(String.init)
+            guard members.contains(where: { photos.renamed[$0] != nil }) else { continue }
+            let here = members.filter { server.items[$0]?.state != SortState.deleted.rawValue }
+                .map { photos.renamed[$0] ?? $0 }
+            let newKey = here.sorted().joined(separator: "|")
+            guard here.count > 1, !here.contains(where: photos.foreign.contains),
+                  local.groups[newKey] == nil, !isGroupResolved(newKey) else { continue }
+            writeGroup(newKey, resolved: true)
             changed = true
         }
         for (key, group) in server.groups
@@ -387,6 +456,36 @@ final class SortStore: ObservableObject {
             changed = true
         }
         if changed { saveRestored() }
+        journal.choicesWithoutPhoto = photos.foreign.count - photos.renamed.count
+    }
+
+    /// `foreign`: ids this phone has not decided and does not have. `renamed`:
+    /// those with exactly one match, old id to the id here.
+    private func matchPhotos(_ server: RestorePayload, _ journal: EventJournal) async
+        -> (foreign: Set<String>, renamed: [String: String]) {
+        let local = localChoices(journal)
+        // Album items are not in the photo library, and an undone or deleted
+        // item has no choice waiting for a photo.
+        let undecided = Set(server.items.filter { id, entry in
+            !id.hasPrefix(EventJournal.monthItemPrefix) && !id.hasPrefix(Self.albumIDPrefix)
+                && entry.state != SortState.unsorted.rawValue && entry.state != SortState.deleted.rawValue
+                && local.items[id] == nil && state(forID: id) == .unsorted
+        }.keys)
+        guard !undecided.isEmpty else { return ([], [:]) }
+        let library = self.library
+        let assets = server.items.compactMapValues(\.asset)
+        return await Task.detached {
+            guard let present = library.present(undecided) else { return ([], [:]) }
+            let foreign = undecided.subtracting(present)
+            let claims = Dictionary(grouping: foreign.filter { assets[$0] != nil }) { assets[$0]! }
+            guard !claims.isEmpty, let all = library.all() else { return (foreign, [:]) }
+            let photos = Dictionary(grouping: all) { $0.asset }
+            var renamed: [String: String] = [:]
+            for (asset, ids) in claims {
+                if ids.count == 1, let found = photos[asset], found.count == 1 { renamed[ids[0]] = found[0].id }
+            }
+            return (foreign, renamed)
+        }.value
     }
 
     private static func date(_ iso: String) -> Date { EventJournal.date(fromISO: iso) ?? Date() }
@@ -495,9 +594,7 @@ final class SortStore: ObservableObject {
     }
 
     static func mark(_ state: SortState, for asset: PHAsset, monthKey: String) -> Mark {
-        Mark(id: asset.localIdentifier, state: state, monthKey: monthKey, asset: .init(
-            creationDate: asset.creationDate.map(EventJournal.isoString),
-            pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight, mediaType: asset.mediaType.rawValue))
+        Mark(id: asset.localIdentifier, state: state, monthKey: monthKey, asset: .of(asset))
     }
 
     func setState(_ state: SortState, for asset: PHAsset, monthKey: String) throws {
