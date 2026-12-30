@@ -122,7 +122,9 @@ final class OutfitLogStoreTests: XCTestCase {
         XCTAssertTrue(store.loggedIDs.contains(assetID), "a failed upload must not un-log the photo")
 
         // A new store over the same context (relaunch) sees the job and the logged set.
-        let relaunched = OutfitLogStore(context: context, upload: makeUploader().upload)
+        // On the same clock as the first: `clock` is set when the suite loads, so against
+        // the real time the backoff has already run out on a slow machine.
+        let relaunched = makeStore(context)
         XCTAssertTrue(relaunched.loggedIDs.contains(assetID))
         // The 500 set a backoff, so an ordinary drain right away leaves the job alone;
         // a network-restored/Retry drain ignores it.
