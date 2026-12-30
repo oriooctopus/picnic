@@ -124,10 +124,10 @@ struct MirrorSyncBannerContent: View {
                             .truncationMode(.tail)
                     }
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(.black)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Capsule().fill(Color.orange.opacity(0.9)))
+                .background(Capsule().fill(Color.orange))
                 .allowsHitTesting(false)
             case .serverQueued(let count, let waitMs, let isStuck):
                 HStack(spacing: 8) {
@@ -135,10 +135,10 @@ struct MirrorSyncBannerContent: View {
                     Text(Self.serverQueuedText(count: count, waitMs: waitMs))
                 }
                 .font(.caption.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(isStuck ? .black : .white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Capsule().fill(isStuck ? Color.orange.opacity(0.9) : Color(white: 0.25).opacity(0.95)))
+                .background(Capsule().fill(isStuck ? Color.orange : Color(white: 0.25).opacity(0.95)))
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("serverQueuedBanner")
             }
@@ -174,7 +174,8 @@ struct MirrorSyncBannerContent: View {
 
 /// "N not backed up", shown while the server has not named something sorted
 /// more than ten seconds ago. Redrawn on a clock because an event becomes late
-/// without anything changing. `compact` (the deck's top row) is icon and number.
+/// without anything changing. `compact` (the deck's top row) is a circle with the
+/// number on its corner: a pill there grows with the count and runs into the title.
 struct NotBackedUpPill: View {
     @ObservedObject var journal: EventJournal
     var compact = false
@@ -190,17 +191,34 @@ struct NotBackedUpPill: View {
                 let number = BackupBannerLogic.count(waiting: waiting, unsupplied: journal.unsupplied, now: context.date)
                     ?? journal.problems.count
                 Button { showingList = true } label: {
-                    Label(compact ? "\(number)" : label, systemImage: "exclamationmark.icloud")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption.bold())
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.orange)
-                            .shadow(color: .black.opacity(0.4), radius: 6, y: 2))
-                        // Extra tap height goes above, so the gap to the banner below stays put.
-                        .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .bottom)
-                        .contentShape(Rectangle())
+                    Group {
+                        if compact {
+                            Image(systemName: "exclamationmark.icloud")
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(Color.orange))
+                                // Trailing edge fixed, so more digits grow over the circle, never toward the title.
+                                .overlay(alignment: .topTrailing) {
+                                    Text("\(number)")
+                                        .font(.caption2.bold())
+                                        .fixedSize()
+                                        .padding(.horizontal, 4)
+                                        .background(Capsule().fill(.white))
+                                        .offset(x: 4, y: -6)
+                                }
+                        } else {
+                            Label(label, systemImage: "exclamationmark.icloud")
+                                .labelStyle(.titleAndIcon)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Color.orange)
+                                    .shadow(color: .black.opacity(0.4), radius: 6, y: 2))
+                        }
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(.black)
+                    // Extra tap height goes above, so the gap to the banner below stays put.
+                    .frame(minWidth: 44, minHeight: 44, alignment: compact ? .center : .bottom)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(compact ? "deck.notBackedUp" : "notBackedUpBanner")
@@ -285,11 +303,11 @@ struct NotBackedUpList: View {
                         Text("\(journal.unsupplied) missing from server")
                     }
                     ForEach(waiting, id: \.eventId) { event in
-                        HStack {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(Self.title(event))
-                            Spacer()
                             if let date = EventJournal.date(fromISO: event.at) {
                                 Text(date, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -297,10 +315,15 @@ struct NotBackedUpList: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        // The cards share the header's side margins.
+        .contentMargins(.horizontal, 16, for: .scrollContent)
         .accessibilityIdentifier("notBackedUpList")
     }
 
-    /// The choice and what it was about, e.g. "Keep · Dec 2024".
+    /// The choice and what it was about: "Keep · Dec 5, 2024, 3:42 PM", or
+    /// "Keep · Dec 2024" for a photo without a date. The photo's own time is
+    /// what tells 40 keeps from one month apart.
     static func title(_ event: JournalEvent) -> String {
         let album = event.albumId.map { $0 == RemoteAlbumService.oliverAlbumId ? RemoteDeckStyle.titleText : $0 } ?? ""
         switch event.kind {
@@ -315,7 +338,8 @@ struct NotBackedUpList: View {
             case "unsorted": choice = event.itemId?.hasPrefix(EventJournal.monthItemPrefix) == true ? "Month unsorted" : "Undo"
             default: choice = event.state ?? "?"
             }
-            return "\(choice) · \(monthName(event.monthKey ?? ""))"
+            let taken = event.asset?.creationDate.flatMap(EventJournal.date(fromISO:))
+            return "\(choice) · \(taken.map(photoTime) ?? monthName(event.monthKey ?? ""))"
         case .group:
             return event.resolved == true ? "Group compared" : "Group reopened"
         case .albumDecision:
@@ -324,6 +348,13 @@ struct NotBackedUpList: View {
         case .albumTrim:
             return "Trim · \(album)"
         }
+    }
+
+    private static func photoTime(_ date: Date) -> String {
+        let out = DateFormatter()
+        out.locale = Locale(identifier: "en_US_POSIX")
+        out.dateFormat = "MMM d, yyyy, h:mm a"
+        return out.string(from: date)
     }
 
     /// "2024-12" as "Dec 2024"; anything else as it is.

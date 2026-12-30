@@ -751,7 +751,7 @@ struct DeckView: View {
         // Beside shuffle, over the free space, so the title stays centred.
         .overlay(alignment: .leading) {
             NotBackedUpPill(journal: appState.journal, compact: true)
-                .padding(.leading, 76)
+                .padding(.leading, 74)
                 .padding(.top, 12)
         }
         .contentShape(Rectangle())

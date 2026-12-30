@@ -384,8 +384,8 @@ final class AppState: ObservableObject {
 }
 
 #if DEBUG
-/// `--seed-backup-mix` (screenshots): one row of each kind waiting, one
-/// problem in the list, and a failed job so two banners stack.
+/// `--seed-backup-mix` (screenshots): one row of each kind waiting, then 120
+/// from one month, one problem in the list, and a failed job so two banners stack.
 @MainActor
 enum BackupMixSeed {
     static func writeUnreadableHistory() {
@@ -408,6 +408,13 @@ enum BackupMixSeed {
                     .albumTrim(albumId: RemoteAlbumService.oliverAlbumId, mediaKey: "m1", startSec: 0, endSec: 2),
                     .group("seed-group", resolved: true),
                 ]
+                // One month sorted in a sitting: a three-digit count, and rows only the photo's time tells apart.
+                let first = Calendar.current.date(from: DateComponents(year: 2024, month: 12, day: 5, hour: 15, minute: 42))!
+                drafts += (0..<120).map { i in
+                    .swipe(itemId: "seed-m\(i)", monthKey: "2024-12", state: "kept", asset: .init(
+                        creationDate: EventJournal.isoString(first.addingTimeInterval(Double(i) * 60)),
+                        pixelWidth: 100, pixelHeight: 100, mediaType: 1))
+                }
                 for i in drafts.indices { drafts[i].at = EventJournal.isoString(Date().addingTimeInterval(-60)) }
                 try journal.append(drafts)
             }

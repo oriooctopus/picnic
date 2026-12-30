@@ -63,13 +63,21 @@ final class BackupBannerUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Skip · Oliver! album"].exists)
         XCTAssertTrue(app.staticTexts["Trim · Oliver! album"].exists)
         XCTAssertTrue(app.staticTexts["Group compared"].exists)
+        XCTAssertTrue(app.staticTexts["Keep · Dec 5, 2024, 3:42 PM"].exists, "a dated photo is named by its own time")
         XCTAssertTrue(app.buttons["Send now"].exists)
         attach("sheet-mixed", app)
         app.terminate()
 
         let deck = launch([])
-        XCTAssertTrue(deck.buttons["deck.notBackedUp"].firstMatch.waitForExistence(timeout: 120))
+        let count = deck.buttons["deck.notBackedUp"].firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 120))
         attach("deck-count", deck)
+        XCTAssertEqual(count.label, "125 not backed up")
+        let title = deck.descendants(matching: .any).matching(identifier: "deck.title").allElementsBoundByIndex
+        XCTAssertFalse(title.isEmpty)
+        for text in title {
+            XCTAssertLessThanOrEqual(count.frame.maxX, text.frame.minX, "three digits must not reach the title")
+        }
         deck.terminate()
 
         launch(["--reset-sort-state", "--skip-auto-open-deck"]).terminate()
