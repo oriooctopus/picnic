@@ -13,6 +13,10 @@ on:
         description: 'Space-separated -only-testing specs (e.g. PicnicTests/SuperappMatcherTests); blank = PicnicTests + PicnicUITests'
         required: false
         default: ''
+      runner:
+        description: 'macos-15 (Apple silicon) or macos-15-intel (slower, same Xcodes)'
+        required: false
+        default: 'macos-15'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,7 +24,8 @@ concurrency:
 
 jobs:
   sim-test:
-    runs-on: macos-15
+    # On 2026-12-23 and 2026-12-29 GitHub left Apple-silicon jobs queued until they were dropped; the Intel runners still started.
+    runs-on: ${{ inputs.runner }}
     env:
       BUNDLE_ID: com.oliverullman.picnic
     steps:
