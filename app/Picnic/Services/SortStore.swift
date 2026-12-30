@@ -488,6 +488,51 @@ final class SortStore: ObservableObject {
         }.value
     }
 
+    // MARK: Describing choices
+
+    /// The camera-roll choices no event of ours describes. A deleted or undone
+    /// item has no choice waiting for a photo, and album items carry the album's
+    /// own key, which is the same on every phone.
+    private func undescribedChoices(_ journal: EventJournal) -> [String: (state: SortState, monthKey: String, at: String)] {
+        let described = Set(journal.events().filter { $0.asset != nil }.compactMap(\.itemId))
+        return localChoices(journal).items.filter { id, choice in
+            !id.hasPrefix(Self.albumIDPrefix) && !described.contains(id)
+                && choice.state != .unsorted && choice.state != .deleted
+        }
+    }
+
+    /// Choices brought over from the old build, or made by id alone, hold
+    /// nothing another phone could find the photo by: photo ids are per phone.
+    /// While the photo is still here, each is journaled once more with its
+    /// capture time and size, which is what `restoreFromServer` matches on.
+    ///
+    /// The choices are read again after the library scan. The server lets an
+    /// install's highest number win, so repeating a choice that was changed or
+    /// undone during the scan would bring the old one back.
+    func describeChoices() async {
+        guard let journal, journal.ensureLoaded(), !importBlocked else { return }
+        let ids = Set(undescribedChoices(journal).keys)
+        guard !ids.isEmpty else { return }
+        let library = self.library
+        let photos = await Task.detached { () -> [String: JournalEvent.Asset] in
+            // Photos deleted since then stay undescribed for good. This check
+            // keeps them from costing a full library read on every launch.
+            guard let here = library.present(ids), !here.isEmpty, let all = library.all() else { return [:] }
+            return Dictionary(uniqueKeysWithValues: all.filter { here.contains($0.id) }.map { ($0.id, $0.asset) })
+        }.value
+        let drafts = undescribedChoices(journal).compactMap { id, choice -> JournalDraft? in
+            guard let asset = photos[id] else { return nil }
+            var draft = JournalDraft.swipe(itemId: id, monthKey: choice.monthKey, state: choice.state.rawValue, asset: asset)
+            // The time it was made, so a later choice on another phone still wins.
+            draft.at = choice.at
+            return draft
+        }
+        do { try journal.append(drafts) } catch {
+            saveError = "Photo details: \(error)"
+            print("SortStore.describeChoices: \(error)")
+        }
+    }
+
     private static func date(_ iso: String) -> Date { EventJournal.date(fromISO: iso) ?? Date() }
 
     private func saveRestored() {
