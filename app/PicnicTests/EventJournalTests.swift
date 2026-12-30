@@ -656,7 +656,7 @@ final class EventJournalTests: XCTestCase {
     }
 
     func testLaunchDrainDrainsTheJournal() async throws {
-        let journal = makeJournal()
+        let journal = self.journal()
         try journal.append([.swipe(itemId: "a", monthKey: "m", state: "kept")])
         let container = try TestSupport.inMemoryContainer()
         let runtime = JobRuntime(
