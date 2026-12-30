@@ -93,6 +93,11 @@ export class AlbumStore {
     return this.#read('items.json', []);
   }
 
+  /** For checking many choices against one read of items.json. */
+  itemsByKey() {
+    return new Map(this.loadItems().map((i) => [i.mediaKey, i]));
+  }
+
   loadDecisions() {
     return this.#read('decisions.json', {});
   }
@@ -154,9 +159,9 @@ export class AlbumStore {
   }
 
   /** Throws the reason setTrim would refuse; writes nothing. */
-  checkTrim(mediaKey, startSec, endSec, durationSec) {
+  checkTrim(mediaKey, startSec, endSec, durationSec, byKey = this.itemsByKey()) {
     assertId('mediaKey', mediaKey);
-    const item = this.loadItems().find((i) => i.mediaKey === mediaKey);
+    const item = byKey.get(mediaKey);
     if (!item) throw new Error(`unknown mediaKey: ${mediaKey}`);
     if (item.kind !== 'video') throw new Error(`not a video: ${mediaKey}`);
     for (const [name, v] of [['startSec', startSec], ['endSec', endSec]]) {
@@ -169,6 +174,28 @@ export class AlbumStore {
     }
   }
 
+  /**
+   * Applies many already-checked choices: {mediaKey: decision|null} and
+   * {mediaKey: {startSec, endSec}}. Each file is read at most once and written
+   * at most once, and only if something differs.
+   */
+  applyChoices(decisions, trims) {
+    const update = (name, changes, same) => {
+      const entries = Object.entries(changes);
+      if (!entries.length) return;
+      const cur = this.#read(name, {});
+      const differing = entries.filter(([key, v]) => !same(cur[key] ?? null, v));
+      if (!differing.length) return;
+      for (const [key, v] of differing) {
+        if (v === null) delete cur[key];
+        else cur[key] = v;
+      }
+      writeJsonAtomic(join(this.dir, name), cur);
+    };
+    update('decisions.json', decisions, (a, b) => a === b);
+    update('trims.json', trims, (a, b) => a?.startSec === b.startSec && a?.endSec === b.endSec);
+  }
+
   /** decision null clears it (the app's undo back to undecided). */
   setDecision(mediaKey, decision) {
     this.checkDecision(mediaKey, decision);
@@ -179,10 +206,10 @@ export class AlbumStore {
   }
 
   /** Throws the reason setDecision would refuse; writes nothing. */
-  checkDecision(mediaKey, decision) {
+  checkDecision(mediaKey, decision, byKey = this.itemsByKey()) {
     assertId('mediaKey', mediaKey);
     if (decision !== null && !DECISIONS.has(decision)) throw new Error(`invalid decision: ${JSON.stringify(decision)}`);
-    if (!this.loadItems().some((i) => i.mediaKey === mediaKey)) throw new Error(`unknown mediaKey: ${mediaKey}`);
+    if (!byKey.has(mediaKey)) throw new Error(`unknown mediaKey: ${mediaKey}`);
   }
 
   thumbPath(mediaKey) {
