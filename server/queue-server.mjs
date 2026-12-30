@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, statSync, createReadStream, createWriteStream, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, openSync, closeSync, statSync, createWriteStream, renameSync, rmSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { JobQueue, STATUSES, replaceJobId } from './lib/queue.mjs';
+import { sendBuffer, sendFile } from './lib/pace.mjs';
 import { loadToken, checkBearerAuth, tokensMatch } from './lib/auth.mjs';
 import { createAutoDrain, createCdpProbe, createWorkerSpawn, isAutoDrainEnabled } from './lib/autodrain.mjs';
 import { SwipeLog } from './lib/swipes.mjs';
@@ -69,7 +70,7 @@ function serveRange(req, res, path, contentType) {
   const base = { 'Content-Type': contentType, 'Accept-Ranges': 'bytes' };
   if (!header) {
     res.writeHead(200, { ...base, 'Content-Length': size });
-    return createReadStream(path).pipe(res);
+    return sendFile(req, res, path);
   }
   const m = /^bytes=(\d*)-(\d*)$/.exec(header);
   let start, end;
@@ -82,7 +83,7 @@ function serveRange(req, res, path, contentType) {
     return res.end();
   }
   res.writeHead(206, { ...base, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
-  return createReadStream(path, { start, end }).pipe(res);
+  return sendFile(req, res, path, { start, end });
 }
 
 // Remote album triage (lib/album.mjs). Resolved per request so tests can set PICNIC_ALBUMS_DIR late.
@@ -821,7 +822,7 @@ export function createApp({
           if (!requireAuthQueryOrHeader(req, res, url)) return;
           if (!KEY_RE.test(key) || !store.hasThumb(month, key)) return send(res, 404, { error: 'no thumbnail' });
           res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
-          return res.end(readFileSync(store.thumbPath(month, key)));
+          return sendBuffer(req, res, readFileSync(store.thumbPath(month, key)));
         }
         if (req.method === 'POST' && sub === 'labels' && !key) {
           if (!requireAuth(req, res)) return;
@@ -845,7 +846,7 @@ export function createApp({
           return send(res, 404, { error: 'no thumbnail for that id' });
         }
         res.writeHead(200, { 'Content-Type': 'image/jpeg' });
-        return res.end(readFileSync(thumbPath(id)));
+        return sendBuffer(req, res, readFileSync(thumbPath(id)));
       }
 
       if (req.method === 'GET' && url.pathname === '/issues') {
@@ -876,7 +877,7 @@ export function createApp({
           const store = albumStore(albumId);
           if (!store.hasThumb(mediaKey)) return send(res, 404, { error: 'no thumbnail for that mediaKey' });
           res.writeHead(200, { 'Content-Type': 'image/jpeg' });
-          return res.end(readFileSync(store.thumbPath(mediaKey)));
+          return sendBuffer(req, res, readFileSync(store.thumbPath(mediaKey)));
         }
         if (req.method === 'GET' && sub === 'display' && mediaKey) {
           if (!requireAuthQueryOrHeader(req, res, url)) return;
@@ -884,7 +885,7 @@ export function createApp({
           const store = albumStore(albumId);
           if (!store.hasDisplay(mediaKey)) return send(res, 404, { error: 'no display image for that mediaKey' });
           res.writeHead(200, { 'Content-Type': 'image/jpeg' });
-          return res.end(readFileSync(store.displayPath(mediaKey)));
+          return sendBuffer(req, res, readFileSync(store.displayPath(mediaKey)));
         }
         if (req.method === 'GET' && sub === 'video' && mediaKey) {
           if (!requireAuthQueryOrHeader(req, res, url)) return;
@@ -976,7 +977,7 @@ export function createApp({
         const p = reconcile.thumbPath(month, id);
         if (!existsSync(p)) return send(res, 404, { error: 'no thumbnail for that id' });
         res.writeHead(200, { 'Content-Type': 'image/jpeg' });
-        return res.end(readFileSync(p));
+        return sendBuffer(req, res, readFileSync(p));
       }
 
       if (req.method === 'POST' && url.pathname === '/reconcile') {
