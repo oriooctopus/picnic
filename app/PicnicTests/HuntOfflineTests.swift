@@ -72,7 +72,7 @@ final class HuntOfflineTests: XCTestCase {
 
     func testCaptivePortal200DoesNotAckSwipes() async throws {
         let journal = EventJournal(url: dir.appendingPathComponent("journal.jsonl"), drainDelay: nil)
-        try journal.append(.swipe(itemId: "x", monthKey: "2026-01", state: "kept"))
+        try journal.append([.swipe(itemId: "x", monthKey: "2026-01", state: "kept")])
         await journal.drain()
         XCTAssertEqual(CaptivePortal.hits, ["/events"], "stub was not reached")
         XCTAssertEqual(journal.waiting().count, 1, "a login page is not a receipt")
