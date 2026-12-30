@@ -10,7 +10,6 @@ final class AppState: ObservableObject {
     let photoLibrary = PhotoLibraryService()
     let sortStore: SortStore
     let journal: EventJournal
-    let journal: EventJournal
     /// Composition root of the durable job queues; see JobRuntime.
     let jobs: JobRuntime
     var mirrorQueue: MirrorQueueStore { jobs.mirrorQueue }
