@@ -1,7 +1,7 @@
 // Acceptance tests for the durable event log (~/.claude/rules/durable-data.md). Each one names the loss it guards against.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -142,4 +142,86 @@ test('a swipe already sent by an old build is still counted when the new build r
   await call('POST', '/swipes', { events: [{ eventId: 'H-1', itemId: 'h', monthKey: '2026-11', state: 'kept', at: new Date(1.8e12).toISOString() }] });
   const r = await send('H', [ev('H', 1, { itemId: 'h' })]);
   assert.deepEqual(r.body.held, ['H-1']); assert.equal(r.body.install.held, 1); assert.equal(r.body.install.missingCount, 0);
+});
+
+const albumDecision = (id, seq, albumId, mediaKey, dec, extra = {}) => ev(id, seq, { kind: 'albumDecision', albumId, mediaKey, decision: dec, itemId: undefined, state: undefined, monthKey: undefined, ...extra });
+const item = (key) => [key, [`http://x/${key}`, 1, 1], 1];
+
+test('storage failure: 500, nothing named held, and a retry once writable is held', async () => {
+  const path = process.env.PICNIC_EVENTS_PATH;
+  const events = [ev('S', 1), albumDecision('S', 2, 'alb', 'p1', 'skip', { at: new Date(2e12).toISOString() })];
+  const before = await decision('p1');
+  renameSync(path, `${path}.aside`);
+  mkdirSync(path); // nothing can append to a directory, whoever runs the test
+  try {
+    const r = await send('S', events);
+    assert.equal(r.status, 500);
+    assert.equal(r.body.held, undefined);
+    assert.equal((await call('POST', '/album/alb/decision', { mediaKey: 'p1', decision: 'skip' })).status, 500);
+    assert.equal(await decision('p1'), before, 'nothing is applied that was not logged');
+  } finally {
+    rmdirSync(path);
+    renameSync(`${path}.aside`, path);
+  }
+  const r = await send('S', events);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.held.sort(), ['S-1', 'S-2']);
+  assert.equal(onDisk().filter((e) => e.installId === 'S').length, 2);
+  assert.equal(await decision('p1'), 'skip');
+});
+
+test('5,000 events in several shuffled requests: made = stored', async () => {
+  const all = Array.from({ length: 5000 }, (_, i) => ev('Z', i + 1));
+  let state = 7;
+  for (let i = all.length - 1; i > 0; i--) {
+    state = (state * 48271) % 2147483647;
+    const j = state % (i + 1);
+    [all[i], all[j]] = [all[j], all[i]];
+  }
+  let last;
+  for (let i = 0; i < all.length; i += 700) {
+    const batch = all.slice(i, i + 700);
+    last = await send('Z', batch, 5000);
+    assert.equal(last.status, 200);
+    assert.equal(last.body.held.length, batch.length);
+  }
+  assert.equal(last.body.install.held, 5000);
+  assert.equal(last.body.install.missingCount, 0);
+  assert.equal(new Set(onDisk().filter((e) => e.installId === 'Z').map((e) => e.seq)).size, 5000);
+  assert.equal(onDisk().filter((e) => e.installId === 'Z').length, 5000);
+});
+
+test('a decision that arrives before its album item is applied when the item arrives', async () => {
+  const r = await send('L', [albumDecision('L', 1, 'alb', 'late', 'keep'), albumDecision('L', 2, 'later-album', 'k', 'skip')]);
+  assert.deepEqual(r.body.problems.map((p) => p.eventId), ['L-1', 'L-2']);
+  assert.equal(existsSync(join(dir, 'albums', 'later-album')), false, 'an unknown album is not created');
+  assert.equal((await call('POST', '/album/alb/items', { items: [item('late')] })).status, 200);
+  assert.equal(await decision('late'), 'keep');
+  assert.equal((await call('POST', '/album/later-album/items', { items: [item('k')] })).status, 200);
+  assert.equal((await call('GET', '/album/later-album')).body.items[0].decision, 'skip');
+});
+
+test('decisions made before the log existed are left alone and are restored', async () => {
+  await call('POST', '/album/before/items', { items: [item('a'), item('b')] });
+  const file = join(dir, 'albums', 'before', 'decisions.json');
+  writeFileSync(file, JSON.stringify({ a: 'keep', b: 'skip' }));
+  const mtime = statSync(file).mtime.toISOString();
+  await restart();
+  let r = (await call('GET', '/events/restore')).body.albums.before.decisions;
+  assert.deepEqual(r, { a: { decision: 'keep', at: mtime }, b: { decision: 'skip', at: mtime } });
+  await send('P', [albumDecision('P', 1, 'before', 'b', 'keep')]);
+  await restart();
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { a: 'keep', b: 'keep' });
+  r = (await call('GET', '/events/restore')).body.albums.before.decisions;
+  assert.equal(r.a.decision, 'keep'); assert.equal(r.b.decision, 'keep');
+});
+
+test('an old-route request refused with 400 is still kept raw', async () => {
+  const n = onDisk().length;
+  assert.equal((await call('POST', '/album/alb/decision', { mediaKey: 'p1', decision: 'maybe' })).status, 400);
+  assert.equal((await call('POST', '/album/alb/trim/p1', { startSec: 0, endSec: 1 })).status, 400);
+  const bad = await fetch(`${base}/album/alb/decision`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: '{"mediaKey":"p1"' });
+  assert.equal(bad.status, 400);
+  const added = onDisk().slice(n);
+  assert.deepEqual(added.map((e) => [e.kind, e.decision ?? e.endSec ?? e.rawText]), [['albumDecision', 'maybe'], ['albumTrim', 1], ['albumDecision', '{"mediaKey":"p1"']]);
 });

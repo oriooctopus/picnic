@@ -10,7 +10,7 @@
  * albumId and mediaKey are untrusted URL/body text; both are validated against
  * ID_RE before they ever reach a path join.
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, openSync, writeSync, fsyncSync, closeSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, openSync, fsyncSync, closeSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mergeItems } from './listing.mjs';
@@ -47,6 +47,33 @@ export function normalizeItem(raw) {
   return item;
 }
 
+/** Atomic (tmp + fsync + rename): a crash mid-write must not leave a torn file. */
+function writeJsonAtomic(path, value) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try {
+    writeFileSync(fd, JSON.stringify(value));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+}
+
+/** Every album's decisions and trims on disk with each file's mtime, without creating anything. */
+export function readAlbumState(root) {
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && ID_RE.test(d.name)).map((d) => {
+    const read = (name) => {
+      const p = join(root, d.name, name);
+      return existsSync(p) ? [JSON.parse(readFileSync(p, 'utf8')), statSync(p).mtime.toISOString()] : [{}, null];
+    };
+    const [decisions, decisionsAt] = read('decisions.json');
+    const [trims, trimsAt] = read('trims.json');
+    return { albumId: d.name, decisions, decisionsAt, trims, trimsAt };
+  });
+}
+
 export class AlbumStore {
   constructor(root, albumId) {
     this.albumId = assertId('albumId', albumId);
@@ -75,7 +102,7 @@ export class AlbumStore {
     const items = rawItems.map(normalizeItem);
     const byKey = new Map(this.loadItems().map((i) => [i.mediaKey, i]));
     const added = mergeItems(byKey, items);
-    writeFileSync(join(this.dir, 'items.json'), JSON.stringify([...byKey.values()]));
+    writeJsonAtomic(join(this.dir, 'items.json'), [...byKey.values()]);
     return { added, total: byKey.size };
   }
 
@@ -91,7 +118,7 @@ export class AlbumStore {
       if (!known.has(key)) throw new Error(`unknown mediaKey: ${key}`);
     }
     for (const i of items) if (i.mediaKey in kinds) i.kind = kinds[i.mediaKey];
-    writeFileSync(join(this.dir, 'items.json'), JSON.stringify(items));
+    writeJsonAtomic(join(this.dir, 'items.json'), items);
     return { merged: Object.keys(kinds).length, videos: items.filter((i) => i.kind === 'video').length };
   }
 
@@ -119,6 +146,15 @@ export class AlbumStore {
    * Last write wins; the range is applied only at download time.
    */
   setTrim(mediaKey, startSec, endSec, durationSec) {
+    this.checkTrim(mediaKey, startSec, endSec, durationSec);
+    const trims = this.loadTrims();
+    trims[mediaKey] = { startSec, endSec };
+    writeJsonAtomic(join(this.dir, 'trims.json'), trims);
+    return trims[mediaKey];
+  }
+
+  /** Throws the reason setTrim would refuse; writes nothing. */
+  checkTrim(mediaKey, startSec, endSec, durationSec) {
     assertId('mediaKey', mediaKey);
     const item = this.loadItems().find((i) => i.mediaKey === mediaKey);
     if (!item) throw new Error(`unknown mediaKey: ${mediaKey}`);
@@ -131,30 +167,22 @@ export class AlbumStore {
     if (durationSec !== undefined && endSec > durationSec + TRIM_DURATION_SLACK_SEC) {
       throw new Error(`endSec ${endSec} is past the video duration ${durationSec}`);
     }
-    const trims = this.loadTrims();
-    trims[mediaKey] = { startSec, endSec };
-    writeFileSync(join(this.dir, 'trims.json'), JSON.stringify(trims));
-    return trims[mediaKey];
   }
 
   /** decision null clears it (the app's undo back to undecided). */
   setDecision(mediaKey, decision) {
-    assertId('mediaKey', mediaKey);
-    if (decision !== null && !DECISIONS.has(decision)) throw new Error(`invalid decision: ${JSON.stringify(decision)}`);
-    if (!this.loadItems().some((i) => i.mediaKey === mediaKey)) throw new Error(`unknown mediaKey: ${mediaKey}`);
+    this.checkDecision(mediaKey, decision);
     const decisions = this.loadDecisions();
     if (decision === null) delete decisions[mediaKey];
     else decisions[mediaKey] = decision;
-    // Atomic (tmp + fsync + rename): a crash mid-write must not leave a torn decisions.json.
-    const path = join(this.dir, 'decisions.json');
-    const fd = openSync(`${path}.tmp`, 'w');
-    try {
-      writeSync(fd, JSON.stringify(decisions));
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(`${path}.tmp`, path);
+    writeJsonAtomic(join(this.dir, 'decisions.json'), decisions);
+  }
+
+  /** Throws the reason setDecision would refuse; writes nothing. */
+  checkDecision(mediaKey, decision) {
+    assertId('mediaKey', mediaKey);
+    if (decision !== null && !DECISIONS.has(decision)) throw new Error(`invalid decision: ${JSON.stringify(decision)}`);
+    if (!this.loadItems().some((i) => i.mediaKey === mediaKey)) throw new Error(`unknown mediaKey: ${mediaKey}`);
   }
 
   thumbPath(mediaKey) {

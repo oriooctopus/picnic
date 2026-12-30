@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 
 export const SWIPE_STATES = new Set(['unsorted', 'markedForDelete', 'kept', 'deleted', 'skipped', 'sorted']);
 
-function validate(e) {
+export function validateSwipe(e) {
   const bad = (why) => { throw new Error(`invalid swipe event ${JSON.stringify(e?.eventId)}: ${why}`); };
   if (!e || typeof e !== 'object') bad('not an object');
   if (typeof e.eventId !== 'string' || !e.eventId || e.eventId.length > 64) bad('eventId must be a string of 1-64 chars');
@@ -68,7 +68,7 @@ export class SwipeLog {
   /** Validates the whole batch first; any invalid event rejects it all with nothing written. */
   append(events) {
     if (!Array.isArray(events)) throw new Error('events must be an array');
-    const clean = events.map(validate);
+    const clean = events.map(validateSwipe);
     const seen = new Set();
     const fresh = [];
     for (const ev of clean) {

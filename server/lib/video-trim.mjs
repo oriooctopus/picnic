@@ -4,7 +4,7 @@
  * album.mjs so the store stays pure file IO and these can be unit-tested with
  * an injected runner or against real ffmpeg.
  */
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -38,12 +38,21 @@ export async function trimVideoFile(opts, { ffmpeg = 'ffmpeg', run = execFileAsy
   await run(ffmpeg, buildTrimArgs(opts));
 }
 
-/** Container duration in seconds via ffprobe. Throws if it cannot be read. */
-export async function probeDurationSec(path, { ffprobe = 'ffprobe', run = execFileAsync } = {}) {
-  const { stdout } = await run(ffprobe, [
-    '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', path,
-  ]);
+const probeArgs = (path) => ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', path];
+
+function parseDuration(path, stdout) {
   const sec = Number.parseFloat(String(stdout).trim());
   if (!Number.isFinite(sec)) throw new Error(`ffprobe gave no duration for ${path}: ${JSON.stringify(String(stdout))}`);
   return sec;
+}
+
+/** Container duration in seconds via ffprobe. Throws if it cannot be read. */
+export async function probeDurationSec(path, { ffprobe = 'ffprobe', run = execFileAsync } = {}) {
+  const { stdout } = await run(ffprobe, probeArgs(path));
+  return parseDuration(path, stdout);
+}
+
+/** Same, blocking: the event-log projection is synchronous so requests cannot interleave with it. */
+export function probeDurationSecSync(path) {
+  return parseDuration(path, execFileSync('ffprobe', probeArgs(path), { encoding: 'utf8' }));
 }
