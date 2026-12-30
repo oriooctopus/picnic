@@ -1,0 +1,497 @@
+import XCTest
+import SwiftData
+@testable import Picnic
+
+/// A stand-in for the box's POST /events and GET /events/restore, reached
+/// through a real URLSession so the request the app builds is what gets read.
+final class MockEventServer {
+    enum Mode: Equatable {
+        case ok, offline, timeout, status(Int), html, noHeld
+        /// Stores the events, then the reply never arrives.
+        case dropReply
+    }
+
+    static var current: MockEventServer!
+
+    var mode: Mode = .ok
+    /// eventId -> event as received.
+    var stored: [String: [String: Any]] = [:]
+    var omitFromHeld: Set<String> = []
+    var highestSeqOverride: Int?
+    var restoreBody: [String: Any] = ["items": [:], "groups": [:], "albums": [:]]
+    /// Body of every POST /events that reached the server.
+    var posts: [[String: Any]] = []
+    var headers: [[String: String]] = []
+
+    lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockEventProtocol.self]
+        return URLSession(configuration: config)
+    }()
+
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: request)
+    }
+
+    func storedEvents(kind: String) -> [[String: Any]] {
+        stored.values.filter { $0["kind"] as? String == kind }
+    }
+
+    fileprivate func reply(to request: URLRequest, body: Data?) throws -> (Int, Data) {
+        headers.append(request.allHTTPHeaderFields ?? [:])
+        switch mode {
+        case .offline: throw URLError(.notConnectedToInternet)
+        case .timeout: throw URLError(.timedOut)
+        case .status(let code): return (code, Data(#"{"error":"nope"}"#.utf8))
+        case .html: return (200, Data("<html>Sign in to Wi-Fi</html>".utf8))
+        case .ok, .noHeld, .dropReply: break
+        }
+        if request.url?.path == "/events/restore" {
+            return (200, try JSONSerialization.data(withJSONObject: restoreBody))
+        }
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])
+        posts.append(json)
+        let install = try XCTUnwrap(json["install"] as? [String: Any])
+        let installId = try XCTUnwrap(install["installId"] as? String)
+        var held: [String] = []
+        for event in try XCTUnwrap(json["events"] as? [[String: Any]]) {
+            let id = try XCTUnwrap(event["eventId"] as? String)
+            if omitFromHeld.contains(id) { continue }
+            stored[id] = event
+            held.append(id)
+        }
+        if mode == .dropReply { throw URLError(.networkConnectionLost) }
+        let seqs = Set(stored.values.filter { $0["installId"] as? String == installId }.compactMap { $0["seq"] as? Int })
+        let phoneHighest = install["highestSeq"] as? Int ?? 0
+        let top = max(phoneHighest, seqs.max() ?? 0)
+        let missing = top > 0 ? (1...top).filter { !seqs.contains($0) } : []
+        var reply: [String: Any] = [
+            "held": held,
+            "problems": [[String: Any]](),
+            "install": [
+                "installId": installId, "held": seqs.count,
+                "highestSeq": highestSeqOverride ?? (seqs.max() ?? 0),
+                "missing": missing.map { [$0, $0] }, "missingCount": missing.count,
+            ],
+        ]
+        highestSeqOverride = nil
+        if mode == .noHeld { reply["held"] = nil }
+        return (200, try JSONSerialization.data(withJSONObject: reply))
+    }
+}
+
+private final class MockEventProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 65536)
+            stream.open()
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buffer, maxLength: buffer.count)
+                if n <= 0 { break }
+                data.append(contentsOf: buffer[0..<n])
+            }
+            stream.close()
+            body = data
+        }
+        do {
+            let (status, data) = try MockEventServer.current.reply(to: request, body: body)
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+}
+
+/// Every sorting action is on the phone's disk before the card moves, carries
+/// an id and a sequence number, and waits until the server names it. Each
+/// delivery test ends on "events made == events stored at the server".
+@MainActor
+final class EventJournalTests: XCTestCase {
+    private var server: MockEventServer!
+    private var dir: URL!
+    private var containers: [ModelContainer] = []
+
+    private var journalURL: URL { dir.appendingPathComponent("EventJournal.jsonl") }
+    private var oldJournalURL: URL { dir.appendingPathComponent("SwipeJournal.jsonl") }
+    private var albumsURL: URL { dir.appendingPathComponent("remote-album") }
+
+    override func setUpWithError() throws {
+        server = MockEventServer()
+        MockEventServer.current = server
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("events-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey)
+    }
+
+    /// A new object over the same file is what a relaunch after a kill sees.
+    private func journal() -> EventJournal {
+        EventJournal(url: journalURL, send: server.send, drainDelay: nil, build: "test-build")
+    }
+
+    private func store(_ journal: EventJournal, legacy: LegacySources = .none,
+                       container: ModelContainer? = nil) throws -> SortStore {
+        let c = try container ?? TestSupport.inMemoryContainer()
+        containers.append(c)
+        return SortStore(context: c.mainContext, journal: journal, legacy: legacy)
+    }
+
+    private func ids(_ j: EventJournal) -> Set<String> { Set(j.events().map(\.eventId)) }
+
+    private func swipes(_ store: SortStore, _ items: [String]) throws {
+        for item in items { try store.setState(.kept, forID: item, monthKey: "2026-01") }
+    }
+
+    private func assertAllDelivered(_ j: EventJournal, made: Int, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(ids(j).count, made, "events made", file: file, line: line)
+        XCTAssertEqual(Set(server.stored.keys), ids(j), "events made must equal events stored", file: file, line: line)
+        XCTAssertEqual(j.waiting().count, 0, "nothing may still wait", file: file, line: line)
+    }
+
+    // MARK: kills
+
+    func testKilledAfterSaveBeforeSend() async throws {
+        try swipes(store(journal()), ["a", "b", "c"])
+        let relaunched = journal()
+        XCTAssertEqual(relaunched.waiting().count, 3)
+        await relaunched.drain()
+        assertAllDelivered(relaunched, made: 3)
+    }
+
+    func testKilledAfterServerStoredButBeforeReply() async throws {
+        let first = journal()
+        try swipes(store(first), ["a", "b"])
+        server.mode = .dropReply
+        await first.drain()
+        XCTAssertEqual(server.stored.count, 2)
+        XCTAssertEqual(first.waiting().count, 2, "no reply means not held")
+
+        server.mode = .ok
+        let relaunched = journal()
+        await relaunched.drain()
+        assertAllDelivered(relaunched, made: 2)
+        XCTAssertEqual(server.posts.count, 2, "the same events are sent twice and stored once")
+    }
+
+    // MARK: anything but the server naming the id leaves it waiting
+
+    private func assertWaitsThrough(_ mode: MockEventServer.Mode, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let j = journal()
+        try swipes(store(j), ["a", "b"])
+        server.mode = mode
+        await j.drain(ignoreBackoff: true)
+        XCTAssertEqual(j.waiting().count, 2, "\(mode) must not count as delivered", file: file, line: line)
+        XCTAssertEqual(journal().waiting().count, 2, "still waiting after a relaunch", file: file, line: line)
+        server.mode = .ok
+        await j.drain(ignoreBackoff: true)
+        assertAllDelivered(j, made: 2, file: file, line: line)
+    }
+
+    func testOfflineKeepsEventsWaiting() async throws { try await assertWaitsThrough(.offline) }
+    func testTimeoutKeepsEventsWaiting() async throws { try await assertWaitsThrough(.timeout) }
+    func testServerErrorKeepsEventsWaiting() async throws { try await assertWaitsThrough(.status(500)) }
+    func testNotFoundKeepsEventsWaiting() async throws { try await assertWaitsThrough(.status(404)) }
+    func testLoginPageWith200KeepsEventsWaiting() async throws { try await assertWaitsThrough(.html) }
+    func testReplyWithoutHeldKeepsEventsWaiting() async throws { try await assertWaitsThrough(.noHeld) }
+
+    func testAnIdLeftOutOfHeldKeepsWaitingAlone() async throws {
+        let j = journal()
+        try swipes(store(j), ["a", "b", "c"])
+        let left = j.events()[1].eventId
+        server.omitFromHeld = [left]
+        await j.drain()
+        XCTAssertEqual(j.waiting().map(\.eventId), [left])
+        server.omitFromHeld = []
+        await j.drain(ignoreBackoff: true)
+        assertAllDelivered(j, made: 3)
+    }
+
+    // MARK: the append itself
+
+    func testFailedAppendKeepsTheCardInPlace() async throws {
+        let j = journal()
+        let sortStore = try store(j)
+        try swipes(sortStore, ["a"])
+        let client = RemoteAlbumDeckTests.FakeClient()
+        let service = RemoteAlbumService(albumId: client.albumId, client: client, storageDirectory: albumsURL)
+        let deck = DeckViewModel(remoteAlbum: service, title: "Album", sortStore: sortStore)
+        deck.isOffline = { false }
+        await deck.loadRemote()
+        let card = try XCTUnwrap(deck.currentItem)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: journalURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: journalURL.path) }
+
+        deck.markKept()
+
+        XCTAssertEqual(deck.currentItem?.id, card.id, "the card must not advance")
+        XCTAssertTrue(deck.notSaved)
+        XCTAssertEqual(sortStore.state(forID: card.id), .unsorted)
+        XCTAssertNil(deck.undo(), "nothing to undo, nothing happened")
+        XCTAssertThrowsError(try sortStore.setState(.kept, forID: "b", monthKey: "2026-01"))
+        XCTAssertThrowsError(try sortStore.setMonthManuallySorted(true, monthKey: "2026-01"))
+        XCTAssertThrowsError(try sortStore.markGroupResolved("g"))
+        XCTAssertThrowsError(try sortStore.saveAlbumTrim(RemoteTrim(startSec: 0, endSec: 1), albumId: "al", mediaKey: "m"))
+        XCTAssertFalse(sortStore.isMonthManuallySorted("2026-01"))
+        XCTAssertFalse(sortStore.isGroupResolved("g"))
+        XCTAssertEqual(sortStore.state(forID: "b"), .unsorted)
+        XCTAssertEqual(j.events().count, 1)
+    }
+
+    func testTornLastLineIsMovedAsideNotMerged() async throws {
+        try swipes(store(journal()), ["a"])
+        let handle = try FileHandle(forWritingTo: journalURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"eventId":"to"#.utf8))
+        try handle.close()
+
+        let j = journal()
+        try swipes(store(j), ["b"])
+        XCTAssertEqual(j.events().compactMap(\.itemId), ["a", "b"])
+        XCTAssertEqual(journal().events().compactMap(\.itemId), ["a", "b"])
+        let torn = try String(contentsOf: journalURL.appendingPathExtension("torn"), encoding: .utf8)
+        XCTAssertTrue(torn.contains(#"{"eventId":"to"#))
+        await j.drain()
+        assertAllDelivered(j, made: 2)
+    }
+
+    func testUnreadableJournalIsKeptAsideUnderANewInstall() throws {
+        let first = journal()
+        try swipes(store(first), ["a"])
+        let oldInstall = first.installId
+        try Data("garbage\nmore garbage\n".utf8).write(to: journalURL)
+
+        let j = journal()
+        try swipes(store(j), ["b"])
+        XCTAssertNotEqual(j.installId, oldInstall)
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(names.contains { $0.contains(".corrupt-") }, "the bad file is kept: \(names)")
+    }
+
+    // MARK: sequence numbers
+
+    func testSequenceNumbersAreNeverReusedAfterRelaunch() throws {
+        let first = journal()
+        try swipes(store(first), ["a", "b"])
+        let install = first.installId
+        let second = journal()
+        try swipes(store(second), ["c"])
+        XCTAssertEqual(second.installId, install)
+        XCTAssertEqual(second.events().map(\.seq), [1, 2, 3])
+    }
+
+    func testMissingNumbersAreSentAgain() async throws {
+        let j = journal()
+        try swipes(store(j), ["a", "b", "c"])
+        await j.drain()
+        server.stored[j.events()[1].eventId] = nil
+
+        await j.drain(ignoreBackoff: true)
+
+        assertAllDelivered(j, made: 3)
+        XCTAssertEqual(j.unsupplied, 0)
+    }
+
+    func testMissingNumbersThePhoneCannotSupplyAreShown() async throws {
+        try swipes(store(journal()), ["a", "b", "c"])
+        // Number 2 is gone from the phone before it was ever sent.
+        let lines = try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n")
+        let kept = lines.filter { !$0.contains(#""itemId":"b""#) }
+        try Data((kept.joined(separator: "\n") + "\n").utf8).write(to: journalURL)
+
+        let j = journal()
+        await j.drain()
+        XCTAssertEqual(j.waiting().count, 0)
+        XCTAssertEqual(j.unsupplied, 1)
+        XCTAssertEqual(BackupBannerLogic.count(waiting: [], unsupplied: j.unsupplied, now: Date()), 1)
+        XCTAssertEqual(journal().unsupplied, 1, "still shown after a relaunch")
+    }
+
+    func testServerAheadOfPhoneStartsANewInstall() async throws {
+        let j = journal()
+        try swipes(store(j), ["a", "b"])
+        let old = j.installId
+        server.highestSeqOverride = 100
+        server.omitFromHeld = [j.events()[1].eventId]
+        await j.drain()
+
+        XCTAssertNotEqual(j.installId, old)
+        XCTAssertEqual(journal().installId, j.installId, "the new id survives a relaunch")
+        server.omitFromHeld = []
+        await j.drain(ignoreBackoff: true)
+        assertAllDelivered(j, made: 2)
+        XCTAssertEqual(server.stored.values.filter { $0["installId"] as? String == j.installId }.count, 1,
+                       "what was waiting is re-sent under the new install")
+    }
+
+    // MARK: the four kinds, undo, check-in
+
+    func testTrimsGroupsAndAlbumDecisionsAreSent() async throws {
+        let j = journal()
+        let s = try store(j)
+        try s.markGroupResolved("g1")
+        try s.unresolveGroup("g1")
+        try s.decideAlbum(.skip, albumId: "al", mediaKey: "m")
+        try s.decideAlbum(nil, albumId: "al", mediaKey: "m")
+        try s.saveAlbumTrim(RemoteTrim(startSec: 1, endSec: 2.5), albumId: "al", mediaKey: "m")
+        try s.setMonthManuallySorted(true, monthKey: "2026-01")
+        await j.drain()
+
+        assertAllDelivered(j, made: 6)
+        XCTAssertEqual(server.storedEvents(kind: "group").compactMap { $0["resolved"] as? Bool }.sorted { !$0 && $1 }, [false, true])
+        let decisions = server.storedEvents(kind: "albumDecision")
+        XCTAssertEqual(decisions.count, 2)
+        XCTAssertTrue(decisions.contains { $0["decision"] is NSNull }, "a cleared decision is an explicit null")
+        let trim = try XCTUnwrap(server.storedEvents(kind: "albumTrim").first)
+        XCTAssertEqual(trim["endSec"] as? Double, 2.5)
+        XCTAssertEqual(server.storedEvents(kind: "swipe").first?["itemId"] as? String, "month:2026-01")
+        for event in server.stored.values {
+            XCTAssertNotNil(event["seq"] as? Int)
+            XCTAssertEqual(event["installId"] as? String, j.installId)
+            XCTAssertEqual(event["build"] as? String, "test-build")
+            XCTAssertNotNil(event["at"] as? String)
+        }
+    }
+
+    func testUndoIsASecondEvent() async throws {
+        let j = journal()
+        let s = try store(j)
+        try s.setState(.markedForDelete, forID: "a", monthKey: "2026-01")
+        try s.setState(.unsorted, forID: "a", monthKey: "2026-01")
+        XCTAssertEqual(j.events().compactMap(\.state), ["markedForDelete", "unsorted"])
+        await j.drain()
+        assertAllDelivered(j, made: 2)
+    }
+
+    func testCheckInWithNothingWaiting() async throws {
+        let j = journal()
+        await j.drain()
+        let post = try XCTUnwrap(server.posts.first)
+        XCTAssertEqual((post["events"] as? [Any])?.count, 0)
+        let install = try XCTUnwrap(post["install"] as? [String: Any])
+        XCTAssertEqual(install["installId"] as? String, j.installId)
+        XCTAssertEqual(install["build"] as? String, "test-build")
+        XCTAssertEqual(install["waiting"] as? Int, 0)
+        let header = try XCTUnwrap(server.headers.first)
+        XCTAssertEqual(header["X-Picnic-Install"], j.installId)
+        XCTAssertNotNil(header["X-Picnic-Build"])
+    }
+
+    func testBannerCountsOnlyEventsOlderThanTenSeconds() {
+        let now = Date()
+        XCTAssertNil(BackupBannerLogic.count(waiting: [now.addingTimeInterval(-5)], unsupplied: 0, now: now))
+        XCTAssertEqual(BackupBannerLogic.count(waiting: [now.addingTimeInterval(-11), now], unsupplied: 0, now: now), 2)
+        XCTAssertEqual(BackupBannerLogic.count(waiting: [], unsupplied: 3, now: now), 3)
+        XCTAssertNil(BackupBannerLogic.count(waiting: [], unsupplied: 0, now: now))
+    }
+
+    // MARK: import
+
+    private func writeLegacy() throws -> LegacySources {
+        let old = (1...3).map {
+            #"{"eventId":"old-\#($0)","itemId":"item\#($0)","monthKey":"2026-01","state":"kept","at":"2026-01-0\#($0)T00:00:00.000Z"}"#
+        }
+        try Data((old.joined(separator: "\n") + "\n").utf8).write(to: oldJournalURL)
+        let album = albumsURL.appendingPathComponent("al")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        try Data(#"[{"mediaKey":"m1","decision":"skip"},{"mediaKey":"m2"}]"#.utf8)
+            .write(to: album.appendingPathComponent("pending.json"))
+        return LegacySources(swipeJournalURL: oldJournalURL, albumsDirectory: albumsURL)
+    }
+
+    func testImportKeepsEveryOldEventAndQueuedDecision() async throws {
+        let legacy = try writeLegacy()
+        let j = journal()
+        _ = try store(j, legacy: legacy)
+        XCTAssertEqual(j.events().count, 5)
+        XCTAssertEqual(j.events().filter { $0.kind == .swipe }.map(\.eventId), ["old-1", "old-2", "old-3"])
+        XCTAssertEqual(j.events().first?.at, "2026-01-01T00:00:00.000Z")
+        XCTAssertEqual(j.events().map(\.seq), [1, 2, 3, 4, 5])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldJournalURL.path), "old files stay")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: albumsURL.appendingPathComponent("al/pending.json").path))
+
+        _ = try store(journal(), legacy: legacy)
+        XCTAssertEqual(journal().events().count, 5, "a second run adds nothing")
+        let sender = journal()
+        await sender.drain()
+        assertAllDelivered(sender, made: 5)
+    }
+
+    func testImportKilledHalfWayFinishesWithoutDuplicates() async throws {
+        let legacy = try writeLegacy()
+        _ = try store(journal(), legacy: legacy)
+        let expected = ids(journal())
+        // Install line plus two imported events, then the kill.
+        let lines = try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n").prefix(3)
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: journalURL)
+
+        let j = journal()
+        _ = try store(j, legacy: legacy)
+        XCTAssertEqual(ids(j), expected)
+        XCTAssertEqual(j.events().count, 5)
+        await j.drain()
+        assertAllDelivered(j, made: 5)
+    }
+
+    func testFirstRunBackfillsHistoryThatOnlySwiftDataHas() async throws {
+        let container = try TestSupport.inMemoryContainer()
+        container.mainContext.insert(AssetSortRecord(assetLocalID: "a", monthKey: "2026-01", state: .kept))
+        try container.mainContext.save()
+        let legacy = LegacySources(swipeJournalURL: oldJournalURL, albumsDirectory: albumsURL)
+        let j = journal()
+        _ = try store(j, legacy: legacy, container: container)
+        XCTAssertEqual(j.events().compactMap(\.itemId), ["a"])
+        _ = try store(journal(), legacy: legacy, container: container)
+        XCTAssertEqual(journal().events().count, 1)
+    }
+
+    // MARK: restore
+
+    private let serverRestore: [String: Any] = [
+        "items": ["a": ["state": "kept", "monthKey": "2026-01", "at": "2026-01-05T00:00:00.000Z"],
+                  "b": ["state": "markedForDelete", "monthKey": "2026-01", "at": "2026-01-05T00:00:00.000Z"],
+                  "month:2026-02": ["state": "sorted", "monthKey": "2026-02", "at": "2026-01-05T00:00:00.000Z"]],
+        "groups": ["g": ["resolved": true, "at": "2026-01-05T00:00:00.000Z"]],
+        "albums": ["al": ["decisions": ["m": ["decision": "skip", "at": "2026-01-05T00:00:00.000Z"]], "trims": [:]]],
+    ]
+
+    func testRestoreIntoAnEmptyInstall() async throws {
+        server.restoreBody = serverRestore
+        let j = journal()
+        let s = try store(j)
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "a"), .kept)
+        XCTAssertEqual(s.state(forID: "b"), .markedForDelete)
+        XCTAssertTrue(s.isMonthManuallySorted("2026-02"))
+        XCTAssertTrue(s.isGroupResolved("g"))
+        XCTAssertEqual(s.state(forID: "gphotos:al:m"), .markedForDelete)
+        XCTAssertEqual(j.events().count, 0, "a restore is not a sorting action")
+    }
+
+    func testRestoreNeverOverwritesANewerLocalChoice() async throws {
+        server.restoreBody = serverRestore
+        let s = try store(journal())
+        try s.setState(.unsorted, forID: "a", monthKey: "2026-01")
+        try s.setState(.kept, forID: "b", monthKey: "2026-01")
+        try s.setMonthManuallySorted(false, monthKey: "2026-02")
+        try s.unresolveGroup("g")
+        try s.decideAlbum(.keep, albumId: "al", mediaKey: "m")
+        await s.restoreFromServer()
+        XCTAssertEqual(s.state(forID: "a"), .unsorted)
+        XCTAssertEqual(s.state(forID: "b"), .kept)
+        XCTAssertFalse(s.isMonthManuallySorted("2026-02"))
+        XCTAssertFalse(s.isGroupResolved("g"))
+        XCTAssertEqual(s.state(forID: "gphotos:al:m"), .kept)
+    }
+}
