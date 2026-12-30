@@ -17,6 +17,10 @@ final class MockEventServer {
     /// eventId -> event as received.
     var stored: [String: [String: Any]] = [:]
     var omitFromHeld: Set<String> = []
+    /// Photos the server stores but refuses: named in `held` and in `problems`.
+    var refusedMediaKeys: Set<String> = []
+    /// A POST carrying this eventId is answered 500.
+    var failPostsContaining: String?
     var highestSeqOverride: Int?
     var restoreBody: [String: Any] = ["items": [:], "groups": [:], "albums": [:]]
     /// Body of every POST /events that reached the server.
@@ -53,12 +57,20 @@ final class MockEventServer {
         posts.append(json)
         let install = try XCTUnwrap(json["install"] as? [String: Any])
         let installId = try XCTUnwrap(install["installId"] as? String)
+        let elements = try XCTUnwrap(json["events"] as? [[String: Any]])
+        if let bad = failPostsContaining, elements.contains(where: { $0["eventId"] as? String == bad }) {
+            return (500, Data(#"{"error":"nope"}"#.utf8))
+        }
+        var problems: [[String: Any]] = []
         var held: [String] = []
         for event in try XCTUnwrap(json["events"] as? [[String: Any]]) {
             let id = try XCTUnwrap(event["eventId"] as? String)
             if omitFromHeld.contains(id) { continue }
             stored[id] = event
             held.append(id)
+            if let key = event["mediaKey"] as? String, refusedMediaKeys.contains(key) {
+                problems.append(["eventId": id, "index": held.count - 1, "reason": "unknown photo"])
+            }
         }
         if mode == .dropReply { throw URLError(.networkConnectionLost) }
         let seqs = Set(stored.values.filter { $0["installId"] as? String == installId }.compactMap { $0["seq"] as? Int })
@@ -67,7 +79,7 @@ final class MockEventServer {
         let missing = top > 0 ? (1...top).filter { !seqs.contains($0) } : []
         var reply: [String: Any] = [
             "held": held,
-            "problems": [[String: Any]](),
+            "problems": problems,
             "install": [
                 "installId": installId, "held": seqs.count,
                 "highestSeq": highestSeqOverride ?? (seqs.max() ?? 0),
@@ -495,6 +507,104 @@ final class EventJournalTests: XCTestCase {
         XCTAssertEqual(s.state(forID: "gphotos:al:m"), .kept)
     }
 
+    // MARK: added after review
+
+    func testRefusedAlbumDecisionStaysListedUntilTheServerAcceptsIt() async throws {
+        server.refusedMediaKeys = ["m"]
+        let j = journal()
+        try j.append([.albumDecision(albumId: "al", mediaKey: "m", decision: "skip")])
+        await j.drain()
+        XCTAssertEqual(j.problems.map(\.reason), ["unknown photo"])
+        XCTAssertEqual(j.waitingAlbum("al").decisions["m"], .some("skip"), "a refused choice is not done")
+        XCTAssertEqual(BackupBannerLogic.label(waiting: [], unsupplied: 0, problems: j.problems.count, now: Date()),
+                       "1 need attention")
+        XCTAssertEqual(journal().problems.count, 1, "the list survives a relaunch")
+
+        server.refusedMediaKeys = []
+        await j.drain()
+        XCTAssertTrue(j.problems.isEmpty)
+        XCTAssertNil(j.waitingAlbum("al").decisions["m"])
+        XCTAssertEqual(server.stored.count, 1, "sent again under the same id")
+    }
+
+    func testAtNeverGoesBackwardsWhenTheClockDoes() throws {
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = EventJournal(url: journalURL, send: server.send, drainDelay: nil, build: "b", now: { clock })
+        try first.append([.group("a", resolved: true), .group("b", resolved: true)])
+        clock = clock.addingTimeInterval(-3600)
+        let relaunched = EventJournal(url: journalURL, send: server.send, drainDelay: nil, build: "b", now: { clock })
+        try relaunched.append([.group("a", resolved: false)])
+        let dates = try relaunched.events().map { try XCTUnwrap(EventJournal.date(fromISO: $0.at)) }
+        XCTAssertEqual(dates.count, 3)
+        for (earlier, later) in zip(dates, dates.dropFirst()) {
+            XCTAssertEqual(later.timeIntervalSince(earlier), 0.001, accuracy: 0.0002)
+        }
+    }
+
+    func testFirstSyncGoesInBatchesAndOneFailingBatchDoesNotHoldTheRest() async throws {
+        let j = journal()
+        let made = try j.append((0..<1201).map { .group("g\($0)", resolved: true) })
+        server.failPostsContaining = made[0].eventId
+        await j.drain()
+        XCTAssertEqual(server.stored.count, 701, "the later batches still go")
+        XCTAssertEqual(j.waiting().count, 500)
+
+        server.failPostsContaining = nil
+        await j.drain(ignoreBackoff: true)
+        assertAllDelivered(j, made: 1201)
+        XCTAssertTrue(server.posts.allSatisfy { ($0["events"] as? [Any])?.count ?? 0 <= 500 })
+    }
+
+    /// A phone coming from build 13b7a59: its swipe journal (all of it already
+    /// marked delivered), a queued album decision, and a mark its journal
+    /// failed to write.
+    func testUpgradeFromTheOldBuildSendsEverythingOnceWithNumbers() async throws {
+        func line(_ id: String, _ item: String, _ state: String, _ day: Int) -> String {
+            #"{"eventId":"\#(id)","itemId":"\#(item)","monthKey":"remote:al","state":"\#(state)","at":"2026-01-0\#(day)T00:00:00.000Z"}"#
+        }
+        let old = [line("s1", "gphotos:al:done", "kept", 1), line("s2", "gphotos:al:done", "skipped", 2),
+                   line("s3", "gphotos:al:undone", "kept", 1), line("s4", "gphotos:al:undone", "unsorted", 2),
+                   line("s5", "gphotos:al:queued", "kept", 1)].joined(separator: "\n") + "\n"
+        try Data(old.utf8).write(to: oldJournalURL)
+        try Data("\(old.utf8.count)".utf8).write(to: oldJournalURL.appendingPathExtension("ack"))
+        let album = albumsURL.appendingPathComponent("al")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        try Data(#"[{"mediaKey":"queued","decision":"skip"}]"#.utf8).write(to: album.appendingPathComponent("pending.json"))
+        let container = try TestSupport.inMemoryContainer()
+        container.mainContext.insert(AssetSortRecord(assetLocalID: "unjournaled", monthKey: "2026-01", state: .kept))
+        // Seeded from a listing, never swiped: must not be sent as a choice.
+        container.mainContext.insert(AssetSortRecord(assetLocalID: "gphotos:al:seeded", monthKey: "remote:al", state: .kept))
+        try container.mainContext.save()
+        let legacy = LegacySources(swipeJournalURL: oldJournalURL, albumsDirectory: albumsURL)
+
+        let j = journal()
+        _ = try store(j, legacy: legacy, container: container)
+        _ = try store(journal(), legacy: legacy, container: container)
+        await j.drain()
+
+        assertAllDelivered(j, made: 8)
+        XCTAssertEqual(j.events().map(\.seq), Array(1...8))
+        XCTAssertEqual(server.storedEvents(kind: "swipe").compactMap { $0["itemId"] as? String }.filter { $0 == "unjournaled" }.count, 1)
+        let decisions = server.storedEvents(kind: "albumDecision")
+            .map { "\($0["mediaKey"] as? String ?? ""):\($0["decision"] as? String ?? "nil")" }.sorted()
+        XCTAssertEqual(decisions, ["done:skip", "queued:skip"])
+    }
+
+    /// The new app against a server that has no /events yet: it keeps
+    /// everything and delivers it later by itself.
+    func testOldServer404KeepsEverythingAndDeliversLaterWithNoTap() async throws {
+        server.mode = .status(404)
+        let j = EventJournal(url: journalURL, send: server.send, drainDelay: 0.05, build: "b")
+        try j.append([.group("a", resolved: true)])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        // Lands inside the backoff, replacing the scheduled retry.
+        try j.append([.group("b", resolved: true)])
+        XCTAssertEqual(j.waiting().count, 2)
+        server.mode = .ok
+        for _ in 0..<150 where !j.waiting().isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+        assertAllDelivered(j, made: 2)
+    }
+
     func testQuarantineMovesStoreFilesAndNeverDeletes() throws {
         let store = dir.appendingPathComponent("default.store")
         for suffix in ["", "-shm", "-wal"] { try Data("x".utf8).write(to: URL(fileURLWithPath: store.path + suffix)) }
@@ -506,7 +616,7 @@ final class EventJournalTests: XCTestCase {
 
     func testLaunchDrainDrainsTheJournal() async throws {
         let journal = makeJournal()
-        try journal.append(.swipe(itemId: "a", monthKey: "m", state: "kept"))
+        try journal.append([.swipe(itemId: "a", monthKey: "m", state: "kept")])
         let container = try TestSupport.inMemoryContainer()
         let runtime = JobRuntime(
             context: ModelContext(container), pathSource: FakePathSource(),

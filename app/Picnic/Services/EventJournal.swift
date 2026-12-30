@@ -147,6 +147,12 @@ enum BackupBannerLogic {
     /// `waiting` is the capture time of every event the server has not named;
     /// `unsupplied` is how many numbers the server is missing that the phone
     /// no longer has.
+    static func label(waiting: [Date], unsupplied: Int, problems: Int, now: Date) -> String? {
+        if let n = count(waiting: waiting, unsupplied: unsupplied, now: now) { return "\(n) not backed up" }
+        // Held by the server but refused: the list must stay reachable.
+        return problems > 0 ? "\(problems) need attention" : nil
+    }
+
     static func count(waiting: [Date], unsupplied: Int, now: Date) -> Int? {
         let late = waiting.contains { now.timeIntervalSince($0) > patience }
         return late || unsupplied > 0 ? waiting.count + unsupplied : nil
@@ -230,6 +236,8 @@ final class EventJournal: ObservableObject {
     private var log: [JournalEvent] = []
     private var indexByID: [String: Int] = [:]
     private var held: Set<String> = []
+    /// Latest `at` on file. ISO strings of one format sort as dates.
+    private var newestAt = ""
 
     @Published private(set) var problems: [JournalProblem] = []
     @Published private(set) var unsupplied = 0
@@ -299,6 +307,7 @@ final class EventJournal: ObservableObject {
                 }
                 log = []
                 indexByID = [:]
+                newestAt = ""
                 installId = ""
                 importFinished = false
             }
@@ -336,6 +345,7 @@ final class EventJournal: ObservableObject {
     }
 
     private func remember(_ event: JournalEvent) {
+        newestAt = max(newestAt, event.at)
         if let i = indexByID[event.eventId] {
             log[i] = event
         } else {
@@ -359,8 +369,16 @@ final class EventJournal: ObservableObject {
     /// Events the server has not named yet.
     func waiting() -> [JournalEvent] { log.filter { !held.contains($0.eventId) } }
 
+    /// Not yet applied by the server: not named in `held`, or named but listed
+    /// in `problems` (stored, then refused). Those are sent again on every
+    /// drain, so a refusal that later clears does clear here.
+    private func unapplied() -> [JournalEvent] {
+        let refused = Set(problems.map(\.eventId))
+        return log.filter { !held.contains($0.eventId) || refused.contains($0.eventId) }
+    }
+
     /// Per photo of an album, the newest decision and trim the server has not
-    /// named yet. These override the server's listing. "Newest" is taken over
+    /// applied yet. These override the server's listing. "Newest" is taken over
     /// every event first: an older one still waiting must not come back over a
     /// newer one the server already holds.
     func waitingAlbum(_ albumId: String) -> (decisions: [String: String?], trims: [String: JournalEvent]) {
@@ -371,8 +389,9 @@ final class EventJournal: ObservableObject {
             if event.kind == .albumDecision, event.at >= decisions[key]?.at ?? "" { decisions[key] = event }
             if event.kind == .albumTrim, event.at >= trims[key]?.at ?? "" { trims[key] = event }
         }
-        return (decisions.filter { !held.contains($0.value.eventId) }.mapValues(\.decision),
-                trims.filter { !held.contains($0.value.eventId) })
+        let open = Set(unapplied().map(\.eventId))
+        return (decisions.filter { open.contains($0.value.eventId) }.mapValues(\.decision),
+                trims.filter { open.contains($0.value.eventId) })
     }
 
     private var highestSeq: Int {
@@ -415,12 +434,22 @@ final class EventJournal: ObservableObject {
 
     private func stamp(_ drafts: [JournalDraft]) -> [JournalEvent] {
         var seq = highestSeq
-        let time = Self.isoString(now())
+        var previous = Self.date(fromISO: newestAt)
+        /// Never earlier than the event before it, so a clock set back cannot
+        /// make a later choice lose to an earlier one.
+        func nextAt() -> String {
+            var millis = (now().timeIntervalSince1970 * 1000).rounded(.down)
+            if let previous { millis = max(millis, (previous.timeIntervalSince1970 * 1000).rounded() + 1) }
+            // The fraction keeps the formatter from dropping to the millisecond below.
+            let date = Date(timeIntervalSince1970: (millis + 0.2) / 1000)
+            previous = date
+            return Self.isoString(date)
+        }
         return drafts.map { d in
             seq += 1
             return JournalEvent(
                 eventId: d.eventId ?? UUID().uuidString, installId: installId, seq: seq, build: build,
-                at: d.at ?? time, kind: d.kind, itemId: d.itemId, monthKey: d.monthKey, state: d.state,
+                at: d.at ?? nextAt(), kind: d.kind, itemId: d.itemId, monthKey: d.monthKey, state: d.state,
                 asset: d.asset, groupKey: d.groupKey, resolved: d.resolved, albumId: d.albumId,
                 mediaKey: d.mediaKey, decision: d.decision, startSec: d.startSec, endSec: d.endSec)
         }
@@ -499,6 +528,8 @@ final class EventJournal: ObservableObject {
         scheduled?.cancel()
         scheduled = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            // Past the wait: a later schedule must not cancel a send in flight.
+            self?.scheduled = nil
             await self?.drain()
         }
     }
@@ -519,7 +550,12 @@ final class EventJournal: ObservableObject {
             if ignoreBackoff { urgentRerun = true }
             return
         }
-        if !ignoreBackoff, let retryAfter, now() < retryAfter { return }
+        if !ignoreBackoff, let retryAfter, now() < retryAfter {
+            // An append may have replaced the scheduled retry with its own
+            // sooner one, so put the retry back or nothing sends until a tap.
+            scheduleDrain(after: retryAfter.timeIntervalSince(now()))
+            return
+        }
         draining = true
         defer { draining = false }
         repeat {
@@ -604,10 +640,20 @@ final class EventJournal: ObservableObject {
         var sent: Set<String> = []
         var resentMissing = false
         var renumbered = false
+        var failure: Error?
         repeat {
-            let batch = Array(waiting().filter { !sent.contains($0.eventId) }.prefix(Self.batchSize))
-            let reply = try await post(batch)
+            let batch = Array(unapplied().filter { !sent.contains($0.eventId) }.prefix(Self.batchSize))
             sent.formUnion(batch.map(\.eventId))
+            let reply: Reply
+            do {
+                reply = try await post(batch)
+            } catch let error as URLError where error.code == .notConnectedToInternet {
+                throw error
+            } catch {
+                // One batch the server will not take must not hold back the rest.
+                failure = error
+                continue
+            }
             apply(reply, to: batch)
 
             if reply.install.installId == installId {
@@ -636,7 +682,8 @@ final class EventJournal: ObservableObject {
             }
             saveState()
             revision += 1
-        } while waiting().contains { !sent.contains($0.eventId) }
+        } while unapplied().contains { !sent.contains($0.eventId) }
+        if let failure { throw failure }
         let left = waiting().count
         if left > 0 { throw StillWaiting(count: left) }
     }

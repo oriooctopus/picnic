@@ -105,10 +105,14 @@ final class SortStore: ObservableObject {
                     }
                 }
             } catch { failures.append("old journal: \(error)") }
-        } else {
-            do { drafts += try swiftDataHistory() } catch { failures.append("saved marks: \(error)") }
         }
+        let latest = Dictionary(drafts.compactMap { d in d.itemId.map { ($0, d) } },
+                                uniquingKeysWith: { a, b in (b.at ?? "") >= (a.at ?? "") ? b : a })
+        do {
+            drafts += try swiftDataHistory(missingFrom: oldURL == nil ? nil : latest)
+        } catch { failures.append("saved marks: \(error)") }
 
+        var queuedKeys: Set<String> = []
         if let root = legacy.albumsDirectory, fm.fileExists(atPath: root.path) {
             do {
                 for albumId in try fm.contentsOfDirectory(atPath: root.path).sorted() {
@@ -123,10 +127,32 @@ final class SortStore: ObservableObject {
                             draft.eventId = Self.importID("pending", albumId, entry.mediaKey, entry.decision?.rawValue ?? "")
                             draft.at = written.map(EventJournal.isoString)
                             drafts.append(draft)
+                            queuedKeys.insert("\(albumId):\(entry.mediaKey)")
                         }
                     } catch { failures.append("\(albumId) queue: \(error)") }
                 }
             } catch { failures.append("album queues: \(error)") }
+        }
+
+        // The old build dropped a queued album decision once the server took it.
+        // Its swipe journal still has it, as a swipe on "gphotos:<album>:<key>",
+        // so send the last keep/skip of each photo again in case the server
+        // lost it. A queued one is newer and already covers its photo.
+        for (itemId, swipe) in latest.sorted(by: { $0.key < $1.key }) {
+            let parts = itemId.split(separator: ":", maxSplits: 2).map(String.init)
+            guard parts.count == 3, parts[0] == "gphotos", !queuedKeys.contains("\(parts[1]):\(parts[2])") else { continue }
+            let decision: String
+            switch swipe.state.flatMap(SortState.init(rawValue:)) {
+            case .kept: decision = "keep"
+            case .skipped: decision = "skip"
+            // Also what a refused swipe was reverted to: sending a clear could
+            // wipe a choice made elsewhere.
+            default: continue
+            }
+            var draft = JournalDraft.albumDecision(albumId: parts[1], mediaKey: parts[2], decision: decision)
+            draft.eventId = Self.importID("delivered", itemId, decision, swipe.at ?? "")
+            draft.at = swipe.at
+            drafts.append(draft)
         }
 
         do {
@@ -138,7 +164,11 @@ final class SortStore: ObservableObject {
         }
     }
 
-    private func swiftDataHistory() throws -> [JournalDraft] {
+    /// Marks only SwiftData has. With an old journal (`latest`, its newest
+    /// entry per item) that is what the journal missed: the old build carried
+    /// on after a failed append. Album rows are left out then, because they are
+    /// also seeded from the server's listing and nobody swiped those.
+    private func swiftDataHistory(missingFrom latest: [String: JournalDraft]?) throws -> [JournalDraft] {
         let records = try context.fetch(FetchDescriptor<AssetSortRecord>())
             .filter { $0.state != .unsorted }
         let metas = try context.fetch(FetchDescriptor<MonthSortMeta>())
@@ -148,9 +178,15 @@ final class SortStore: ObservableObject {
             draft.at = EventJournal.isoString(at)
             return draft
         }
-        return records.map { draft($0.assetLocalID, $0.monthKey, $0.stateRaw, $0.updatedAt) }
+        let all = records.map { draft($0.assetLocalID, $0.monthKey, $0.stateRaw, $0.updatedAt) }
             + metas.map { draft(EventJournal.monthItemPrefix + $0.monthKey, $0.monthKey,
                                 $0.manuallyMarkedSorted ? "sorted" : "unsorted", $0.updatedAt) }
+        guard let latest else { return all }
+        return all.filter { d in
+            guard let item = d.itemId, !item.hasPrefix("gphotos:") else { return false }
+            guard let old = latest[item] else { return d.state != "unsorted" }
+            return old.state != d.state && (d.at ?? "") > (old.at ?? "")
+        }
     }
 
     /// Stable across runs and within the server's 64-character limit.

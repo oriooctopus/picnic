@@ -181,12 +181,12 @@ private struct NotBackedUpPill: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { context in
-            if let count = BackupBannerLogic.count(
+            if let label = BackupBannerLogic.label(
                 waiting: journal.waiting().compactMap { EventJournal.date(fromISO: $0.at) },
-                unsupplied: journal.unsupplied, now: context.date
+                unsupplied: journal.unsupplied, problems: journal.problems.count, now: context.date
             ) {
                 Button { showingList = true } label: {
-                    Label("\(count) not backed up", systemImage: "icloud.slash")
+                    Label(label, systemImage: "icloud.slash")
                         .font(.caption.bold())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
