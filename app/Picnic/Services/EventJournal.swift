@@ -150,13 +150,13 @@ enum BackupBannerLogic {
     /// `waiting` is the capture time of every event the server has not named;
     /// `unsupplied` is how many numbers the server is missing that the phone
     /// no longer has.
-    static func label(waiting: [Date], unsupplied: Int, problems: Int, now: Date) -> String? {
+    static func label<Dates: Collection<Date>>(waiting: Dates, unsupplied: Int, problems: Int, now: Date) -> String? {
         if let n = count(waiting: waiting, unsupplied: unsupplied, now: now) { return "\(n) not backed up" }
         // Held by the server but refused: the list must stay reachable.
         return problems > 0 ? "\(problems) need attention" : nil
     }
 
-    static func count(waiting: [Date], unsupplied: Int, now: Date) -> Int? {
+    static func count<Dates: Collection<Date>>(waiting: Dates, unsupplied: Int, now: Date) -> Int? {
         let late = waiting.contains { now.timeIntervalSince($0) > patience }
         return late || unsupplied > 0 ? waiting.count + unsupplied : nil
     }

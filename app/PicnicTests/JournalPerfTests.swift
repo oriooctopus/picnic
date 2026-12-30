@@ -39,7 +39,7 @@ final class JournalPerfTests: XCTestCase {
         XCTAssertEqual(waiting, allWaiting ? n + 10 : 20)
         let banner = ms(3) {
             _ = BackupBannerLogic.label(
-                waiting: journal.waiting().compactMap { EventJournal.date(fromISO: $0.at) },
+                waiting: journal.waiting().lazy.map { EventJournal.date(fromISO: $0.at) ?? .distantPast },
                 unsupplied: 0, problems: 0, now: Date())
         }
         var drain = 0.0
