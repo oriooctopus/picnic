@@ -71,22 +71,11 @@ final class HuntOfflineTests: XCTestCase {
     }
 
     func testCaptivePortal200DoesNotAckSwipes() async throws {
-        let url = dir.appendingPathComponent("journal.jsonl")
-        let journal = SwipeJournal(url: url, drainDelay: nil)
-        journal.append(itemId: "x", monthKey: "2026-01", state: "kept")
+        let journal = EventJournal(url: dir.appendingPathComponent("journal.jsonl"), drainDelay: nil)
+        try journal.append(.swipe(itemId: "x", monthKey: "2026-01", state: "kept"))
         await journal.drain()
-        XCTAssertEqual(CaptivePortal.hits, ["/swipes"], "stub was not reached")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: SwipeJournal.ackURL(for: url).path),
-                       "the upload offset advanced past events the server never got")
-    }
-
-    /// A portal must not get a queued swipe "rejected" and dropped either.
-    func testCaptivePortal200KeepsQueuedRemoteDecision() async throws {
-        let remote = RemoteAlbumService(albumId: "hunt", storageDirectory: dir)
-        try remote.enqueue(.keep, mediaKey: "m1")
-        let result = try await remote.flushPending()
-        XCTAssertTrue(result.rejected.isEmpty)
-        XCTAssertEqual(try remote.pending().map(\.mediaKey), ["m1"])
+        XCTAssertEqual(CaptivePortal.hits, ["/events"], "stub was not reached")
+        XCTAssertEqual(journal.waiting().count, 1, "a login page is not a receipt")
     }
 
     /// The other side of the receipt check: each route's real reply shape passes.
@@ -158,31 +147,6 @@ final class HuntOfflineTests: XCTestCase {
         downloader.resumeIfInterrupted() // the foreground hook
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(downloader.doneCount, 8, "all 8 stay failed until Retry is tapped on the Download screen")
-    }
-
-    /// Keep while the server is unreachable (queued), server comes back, undo:
-    /// the newer undo must be what the server ends up with.
-    func testQueuedKeepDoesNotOverrideALaterUndo() async throws {
-        UserDefaults.standard.set(false, forKey: DeckViewModel.loadedOnlyDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: DeckViewModel.loadedOnlyDefaultsKey) }
-        let container = try TestSupport.inMemoryContainer()
-        let client = RemoteAlbumDeckTests.FakeClient()
-        let service = RemoteAlbumService(albumId: client.albumId, client: client,
-                                         storageDirectory: dir.appendingPathComponent("remote"))
-        let viewModel = DeckViewModel(remoteAlbum: service, title: "t",
-                                      sortStore: SortStore(context: container.mainContext))
-        viewModel.isOffline = { false }
-        await viewModel.loadRemote()
-        client.unreachable = true
-        viewModel.markKept()
-        await eventually("swipe queued") { viewModel.remotePendingCount == 1 }
-        client.unreachable = false
-        viewModel.undo()
-        await eventually("outbox empty and undo sent") {
-            viewModel.remotePendingCount == 0 && client.posted.contains { $0.decision == nil }
-        }
-        XCTAssertNil(client.posted.last?.decision ?? nil,
-                     "the stale queued keep was sent after the undo: \(client.posted)")
     }
 
     final class Flag: @unchecked Sendable { var value = false }

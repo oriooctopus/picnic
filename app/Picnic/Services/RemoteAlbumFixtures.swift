@@ -170,13 +170,10 @@ enum RemoteAlbumFixtures {
 /// captureMs ascending, counts computed from decisions, `downloaded` always 0.
 final class FixtureRemoteAlbumClient: RemoteAlbumClient {
     private let albumId: String
-    private var decisions: [String: RemoteDecision] = [:]
-    /// Saved trims, in memory like decisions, so a trim survives closing and reopening the deck.
-    private var trims: [String: RemoteTrim] = [:]
-    /// When set, the next postDecision throws it once. Lets a test (or manual
-    /// run) exercise the error alert without a server.
-    var nextDecisionError: Error?
-
+    /// Never written: what the deck decides or trims lives in EventJournal and
+    /// SortStore, which the deck overlays on this listing.
+    private let decisions: [String: RemoteDecision] = [:]
+    private let trims: [String: RemoteTrim] = [:]
     init(albumId: String) {
         self.albumId = albumId
     }
@@ -216,19 +213,6 @@ final class FixtureRemoteAlbumClient: RemoteAlbumClient {
         var videoURL: URL?
         if RemoteAlbumFixtures.videoFirst { videoURL = try await RemoteAlbumFixtures.fixtureVideoURL() }
         return RemoteAlbumSnapshot(counts: counts(), items: items(videoURL: videoURL))
-    }
-
-    func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {
-        trims[mediaKey] = trim
-    }
-
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
-        if let error = nextDecisionError {
-            nextDecisionError = nil
-            throw error
-        }
-        decisions[mediaKey] = decision
-        return counts()
     }
 }
 #endif

@@ -26,7 +26,9 @@ struct MirrorSyncBanner: View {
         MirrorSyncBannerContent(
             mirror: appState.mirrorQueue,
             reconcile: appState.reconcileConfirm,
-            outfit: appState.outfitLog
+            outfit: appState.outfitLog,
+            journal: appState.journal,
+            sortStore: appState.sortStore
         )
     }
 }
@@ -71,6 +73,8 @@ struct MirrorSyncBannerContent: View {
     @ObservedObject var mirror: MirrorQueueStore
     @ObservedObject var reconcile: ReconcileConfirmStore
     @ObservedObject var outfit: OutfitLogStore
+    @ObservedObject var journal: EventJournal
+    @ObservedObject var sortStore: SortStore
     @State private var showingFailedActions = false
 
     private var model: SyncBannerModel { SyncBannerModel(mirror: mirror, reconcile: reconcile, outfit: outfit) }
@@ -79,6 +83,7 @@ struct MirrorSyncBannerContent: View {
     var body: some View {
         VStack {
             Spacer()
+            NotBackedUpPill(journal: journal)
             switch state {
             case .none:
                 EmptyView()
@@ -138,6 +143,15 @@ struct MirrorSyncBannerContent: View {
                 .accessibilityIdentifier("serverQueuedBanner")
             }
         }
+        // Failures that are not tied to a tap (import, restore, a cache write).
+        .alert("Not saved", isPresented: Binding(
+            get: { sortStore.saveError != nil },
+            set: { if !$0 { sortStore.saveError = nil } }
+        )) {
+            Button("OK") { sortStore.saveError = nil }
+        } message: {
+            Text(sortStore.saveError ?? "")
+        }
     }
 
     static func pendingText(count: Int, outfitCount: Int) -> String {
@@ -155,5 +169,70 @@ struct MirrorSyncBannerContent: View {
     // readout now, so "0h" for every normal sub-hour wait would say nothing.
     static func formatWait(_ ms: Int) -> String {
         ms < 3_600_000 ? "\(ms / 60_000)m" : "\(ms / 3_600_000)h"
+    }
+}
+
+/// "N not backed up", shown while the server has not named something sorted
+/// more than ten seconds ago. Redrawn on a clock because an event becomes late
+/// without anything changing.
+private struct NotBackedUpPill: View {
+    @ObservedObject var journal: EventJournal
+    @State private var showingList = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { context in
+            if let count = BackupBannerLogic.count(
+                waiting: journal.waiting().compactMap { EventJournal.date(fromISO: $0.at) },
+                unsupplied: journal.unsupplied, now: context.date
+            ) {
+                Button { showingList = true } label: {
+                    Label("\(count) not backed up", systemImage: "icloud.slash")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.orange.opacity(0.9)))
+                }
+                .accessibilityIdentifier("notBackedUpBanner")
+            }
+        }
+        .sheet(isPresented: $showingList) { NotBackedUpList(journal: journal) }
+    }
+}
+
+/// What is still on the phone only, and what the server said it could not take.
+struct NotBackedUpList: View {
+    @ObservedObject var journal: EventJournal
+
+    var body: some View {
+        List {
+            if !journal.problems.isEmpty {
+                Section("Problems") {
+                    ForEach(journal.problems) { Text($0.reason) }
+                }
+            }
+            Section("Waiting") {
+                ForEach(journal.waiting(), id: \.eventId) { event in
+                    HStack {
+                        Text(Self.label(event.kind))
+                        Spacer()
+                        if let date = EventJournal.date(fromISO: event.at) {
+                            Text(date, format: .dateTime.month().day().hour().minute())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("notBackedUpList")
+    }
+
+    static func label(_ kind: JournalEvent.Kind) -> String {
+        switch kind {
+        case .swipe: "Swipe"
+        case .group: "Group"
+        case .albumDecision: "Album"
+        case .albumTrim: "Trim"
+        }
     }
 }

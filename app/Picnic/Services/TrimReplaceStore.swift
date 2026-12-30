@@ -268,6 +268,7 @@ enum TrimReplaceClient {
         request.httpMethod = "POST"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         request.setValue(entry.id, forHTTPHeaderField: "X-Replace-Id")
         // Percent-encoded: HTTP header values must be ASCII; the server decodes.
         request.setValue(
@@ -287,6 +288,7 @@ enum TrimReplaceClient {
         request.httpMethod = "POST"
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         do {
             request.httpBody = try JSONEncoder().encode(["videos": rows])
             _ = try await URLSession.shared.data(for: request)

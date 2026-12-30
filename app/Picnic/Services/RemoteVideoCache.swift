@@ -59,7 +59,7 @@ enum RemoteVideoCache {
             return
         }
         #endif
-        let (temp, response) = try await session.download(from: url)
+        let (temp, response) = try await session.download(for: ServerHeaders.request(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw RemoteAlbumError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
         }

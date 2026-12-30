@@ -16,6 +16,7 @@ struct MonthCardView: View {
     /// in place of the remaining count. nil when offline mode is off.
     var offlineCount: Int? = nil
 
+    @State private var notSaved = false
     @State private var coverImage: UIImage?
 
     private var remainingCount: Int {
@@ -56,6 +57,16 @@ struct MonthCardView: View {
     // Portrait ~2:3 per PARITY.md.
     private let cardAspectRatio: CGFloat = 2.0 / 3.0
     private let cornerRadius: CGFloat = 16
+
+    /// A month mark that could not be written changes nothing and says so.
+    private func save(_ write: () throws -> Void) {
+        do {
+            try write()
+        } catch {
+            print("MonthCardView: not saved: \(error)")
+            notSaved = true
+        }
+    }
 
     var body: some View {
         let _ = HangRecorder.shared.mark("monthCard.body")
@@ -127,15 +138,16 @@ struct MonthCardView: View {
             .accessibilityValue(isDownloaded ? "downloaded" : "")
             .accessibilityLabel(offlineCount.map { "\(month.monthAbbreviation), \($0) offline" }
                 ?? "\(month.monthAbbreviation), \(isSorted ? "Sorted" : "\(remainingCount) remaining")")
+            .alert("Not saved", isPresented: $notSaved) { Button("OK") {} }
             .contextMenu {
                 Button {
-                    sortStore.setMonthManuallySorted(true, monthKey: month.key)
+                    save { try sortStore.setMonthManuallySorted(true, monthKey: month.key) }
                 } label: {
                     Label("Mark as sorted", systemImage: "hand.thumbsup.fill")
                 }
                 .accessibilityIdentifier("month.markSorted")
                 Button {
-                    sortStore.markMonthUnsorted(monthKey: month.key, assets: month.assets)
+                    save { try sortStore.markMonthUnsorted(monthKey: month.key, assets: month.assets) }
                 } label: {
                     Label("Mark as unsorted", systemImage: "circle")
                 }

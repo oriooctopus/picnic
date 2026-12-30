@@ -9,6 +9,8 @@ import BackgroundTasks
 final class AppState: ObservableObject {
     let photoLibrary = PhotoLibraryService()
     let sortStore: SortStore
+    let journal: EventJournal
+    let journal: EventJournal
     /// Composition root of the durable job queues; see JobRuntime.
     let jobs: JobRuntime
     var mirrorQueue: MirrorQueueStore { jobs.mirrorQueue }
@@ -65,7 +67,6 @@ final class AppState: ObservableObject {
     #endif
 
     private let modelContext: ModelContext
-    private let swipeRestoreFetch: () async throws -> [String: SwipeJournal.Latest]
 
     init() {
         modelContext = ModelContext(PersistenceController.container)
@@ -153,15 +154,22 @@ final class AppState: ObservableObject {
         // LOAD-BEARING ORDERING comment at the top of init().
         #if DEBUG
         // UI tests must never hit the real server, and a reset must also
-        // forget the journal (before SortStore init, or its restore would re-add the marks).
-        if args.contains("--reset-sort-state") { SwipeJournal.deleteFiles() }
-        let journal = args.contains("--seed-library") ? SwipeJournal(upload: { _ in }) : SwipeJournal()
-        if args.contains("--seed-library") { swipeRestoreFetch = { [:] } } else { swipeRestoreFetch = SwipeJournal.fetchLatest }
+        // forget the journal (before SortStore init, or the old-file import
+        // would re-add the marks).
+        if args.contains("--reset-sort-state") {
+            EventJournal.deleteFiles()
+            LegacySources.deleteAppFiles()
+        }
+        let seeded = args.contains("--seed-library")
+        let journal = seeded
+            ? EventJournal(send: EventJournal.fakeSend(offline: args.contains("--offline-events")))
+            : EventJournal()
+        sortStore = SortStore(context: modelContext, journal: journal, legacy: seeded ? .none : .app)
         #else
-        let journal = SwipeJournal()
-        swipeRestoreFetch = SwipeJournal.fetchLatest
+        let journal = EventJournal()
+        sortStore = SortStore(context: modelContext, journal: journal, legacy: .app)
         #endif
-        sortStore = SortStore(context: modelContext, journal: journal)
+        self.journal = journal
         #if DEBUG
         // UI-test mode (every UI test launches with --seed-library) must never
         // reach the real Outfits server: inject an uploader (and un-log) that just succeeds.
@@ -169,13 +177,13 @@ final class AppState: ObservableObject {
         if args.contains("--seed-library") {
             jobs = JobRuntime(
                 context: modelContext, pathSource: NetworkPathWatcher(), outfitUpload: { _ in }, outfitRemove: { _ in },
-                trimReplace: TrimReplaceStore(upload: { _, _ in }), swipeJournal: journal
+                trimReplace: TrimReplaceStore(upload: { _, _ in }), eventJournal: journal
             )
         } else {
-            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
+            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), eventJournal: journal)
         }
         #else
-        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
+        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), eventJournal: journal)
         #endif
         offlineDownloader = OfflineDownloader()
         offlineDownloadBackground = OfflineDownloadBackground(downloader: offlineDownloader)
@@ -199,9 +207,12 @@ final class AppState: ObservableObject {
     func bootstrap() async {
         HangRecorder.shared.mark("bootstrap.start")
         defer { HangRecorder.shared.mark("bootstrap.end") }
-        // Empty store AND no local journal: rebuild from the server's log. Off the launch path (a
+        // Merge what the server holds, once per launch. Off the launch path (a
         // fetch timeout must not delay the UI); SortStore republishes when it lands.
-        Task { [sortStore, swipeRestoreFetch] in await sortStore.restoreFromServerIfEmpty(fetch: swipeRestoreFetch) }
+        // UI tests skip it: their fake has nothing to give back.
+        if !ProcessInfo.processInfo.arguments.contains("--seed-library") {
+            Task { [sortStore] in await sortStore.restoreFromServer() }
+        }
         // The job-side sequence (listen for network, settle armed jobs, first
         // drain, or just allow foreground drains without photo access) lives in
         // JobRuntime.bootstrap, which is tested; only the library work is here.

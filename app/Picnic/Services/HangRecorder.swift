@@ -127,6 +127,7 @@ final class HangRecorder: @unchecked Sendable {
         request.httpMethod = "POST"
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         do {
             request.httpBody = try JSONEncoder().encode(body)
             _ = try await URLSession.shared.data(for: request)

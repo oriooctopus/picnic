@@ -120,6 +120,7 @@ enum ReconcileClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
 
         let payload: [String: Any] = [
             "month": month,
@@ -140,6 +141,7 @@ enum ReconcileClient {
         var request = URLRequest(url: Config.reconcileURL(for: "/reconcile/\(month)"))
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         return request
     }
 
@@ -147,6 +149,7 @@ enum ReconcileClient {
         var request = URLRequest(url: Config.reconcileURL(for: "/reconcile/\(month)/results"))
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         return request
     }
 
@@ -183,6 +186,7 @@ enum ReconcileClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         request.httpBody = try JSONSerialization.data(withJSONObject: ["ids": ids, "phoneDeleted": phoneDeleted])
         return request
     }

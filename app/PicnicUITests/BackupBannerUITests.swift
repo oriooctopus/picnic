@@ -1,0 +1,47 @@
+import XCTest
+
+/// A swipe the server never took stays on the phone across a relaunch and is
+/// counted on screen. Attaches the banner and its list as screenshots.
+/// `--offline-events` makes the DEBUG journal's send fail like no network.
+final class BackupBannerUITests: XCTestCase {
+    private func launch(_ flags: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--seed-library", "--offline-events"] + flags
+        app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for container in [app, springboard] {
+            let allow = container.buttons["Allow Full Access"]
+            if allow.waitForExistence(timeout: 5) { allow.tap(); break }
+        }
+        return app
+    }
+
+    private func attach(_ name: String, _ app: XCUIApplication) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testUnsentSwipeIsCountedAfterRelaunch() {
+        let first = launch(["--reset-sort-state"])
+        let card = first.descendants(matching: .any)["deck.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 120), "deck should open on launch")
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
+        sleep(2)
+        first.terminate()
+
+        let app = launch(["--skip-auto-open-deck"])
+        let banner = app.descendants(matching: .any)["notBackedUpBanner"].firstMatch
+        // Shown only once the swipe has waited more than ten seconds.
+        let shown = banner.waitForExistence(timeout: 90)
+        attach("backup-banner", app)
+        XCTAssertTrue(shown, "an unsent swipe must be counted on screen")
+        banner.tap()
+        let list = app.descendants(matching: .any)["notBackedUpList"].firstMatch
+        let opened = list.waitForExistence(timeout: 10)
+        attach("backup-list", app)
+        XCTAssertTrue(opened)
+    }
+}

@@ -10,6 +10,8 @@ final class OutfitLogStoreTests: XCTestCase {
 
     final class StubProtocol: URLProtocol {
         static var statuses: [Int] = []
+        /// Body of every reply; nil = what the outfits server really sends.
+        static var reply: Data?
         static var requests: [(request: URLRequest, body: Data)] = []
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -32,7 +34,7 @@ final class OutfitLogStoreTests: XCTestCase {
             let status = Self.statuses.isEmpty ? 201 : Self.statuses.removeFirst()
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocol(self, didLoad: Self.reply ?? Data(#"{"id":"o1","ok":true,"removed":1}"#.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
         override func stopLoading() {}
@@ -43,6 +45,7 @@ final class OutfitLogStoreTests: XCTestCase {
 
     override func setUp() {
         StubProtocol.statuses = []
+        StubProtocol.reply = nil
         StubProtocol.requests = []
     }
 
@@ -214,5 +217,42 @@ final class OutfitLogStoreTests: XCTestCase {
     func testReviewURLPercentEncodesSlashes() {
         XCTAssertEqual(OutfitReview.url(forAssetID: assetID).absoluteString,
                        "overland://outfits/media/ABC-123%2FL0%2F001")
+    }
+
+    /// A Wi-Fi login page answering 200 is not the server taking the photo, nor
+    /// taking the un-log: both jobs stay queued.
+    func testLoginPage200KeepsTheImportAndTheUnlogQueued() async throws {
+        let (store, context) = try makeStore()
+        StubProtocol.reply = Data("<html>Sign in to Wi-Fi</html>".utf8)
+        StubProtocol.statuses = [200, 200]
+        store.log(assetID: assetID, takenAt: Date())
+        await waitUntil { (try? jobs(context).first?.attemptCount) == 1 }
+        XCTAssertEqual(try jobs(context).first?.status, "pending")
+
+        store.unlog(assetID: assetID)
+        clock = clock.addingTimeInterval(OutfitLogStore.removeGrace + 1)
+        await store.drainQueue()
+        XCTAssertEqual(StubProtocol.requests.last?.request.httpMethod, "DELETE", "the un-log was not attempted")
+        XCTAssertEqual(try jobs(context).first?.status, "removing", "a login page must not drop the un-log")
+    }
+
+    /// The hanger must not fill (or empty) for a change the phone never saved.
+    func testFailedSaveLeavesTheHangerAsItWas() throws {
+        struct DiskFull: Error {}
+        let (_, context) = try makeStore()
+        var full = true
+        let store = OutfitLogStore(context: context, upload: { _ in }, remove: { _ in },
+                                   save: { if full { throw DiskFull() }; try context.save() })
+
+        XCTAssertFalse(store.log(assetID: assetID, takenAt: Date()))
+        XCTAssertFalse(store.loggedIDs.contains(assetID))
+        XCTAssertEqual(try jobs(context).count, 0)
+
+        full = false
+        XCTAssertTrue(store.log(assetID: assetID, takenAt: Date()))
+        full = true
+        XCTAssertFalse(store.unlog(assetID: assetID))
+        XCTAssertTrue(store.loggedIDs.contains(assetID))
+        XCTAssertNotEqual(try jobs(context).first?.status, "removing")
     }
 }

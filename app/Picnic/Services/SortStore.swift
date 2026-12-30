@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftData
 import Photos
@@ -35,9 +36,12 @@ final class SortStore: ObservableObject {
     }
 
     /// nil = no journaling (previews, unit tests that don't care); AppState always passes one.
-    private let journal: SwipeJournal?
+    let journal: EventJournal?
 
-    init(context: ModelContext, journal: SwipeJournal? = nil) {
+    /// Set when something could not be written or imported; views show "Not saved".
+    @Published var saveError: String?
+
+    init(context: ModelContext, journal: EventJournal? = nil, legacy: LegacySources = .none) {
         self.context = context
         self.journal = journal
         let streak = try? fetchOrCreateStreak()
@@ -55,69 +59,233 @@ final class SortStore: ObservableObject {
                 .filter(\.manuallyMarkedSorted)
                 .map(\.monthKey)
         )
-        if stateCache.isEmpty, let journal { restore(from: journal.latestStates()) }
-        if let journal { backfillIfFirstRun(journal) }
+        guard let journal else { return }
+        let storeWasEmpty = stateCache.isEmpty
+        importLegacy(legacy, into: journal)
+        // A lost or quarantined SwiftData store is rebuilt from the journal.
+        if storeWasEmpty { rebuild(from: journal) }
     }
 
-    /// One-time: history made before the journal existed lives only in SwiftData, so the
-    /// first launch with records and no journal file copies it in (and so to the server).
-    private func backfillIfFirstRun(_ journal: SwipeJournal) {
-        guard !FileManager.default.fileExists(atPath: journal.url.path) else { return }
-        let records = (try? context.fetch(FetchDescriptor<AssetSortRecord>())) ?? []
-        let metas = (try? context.fetch(FetchDescriptor<MonthSortMeta>())) ?? []
-        let items = records.filter { $0.state != .unsorted }
-            .map { (itemId: $0.assetLocalID, monthKey: $0.monthKey, state: $0.stateRaw, at: $0.updatedAt) }
-            + metas.map { (itemId: SwipeJournal.monthItemPrefix + $0.monthKey, monthKey: $0.monthKey,
-                           state: $0.manuallyMarkedSorted ? "sorted" : "unsorted", at: $0.updatedAt) }
-        guard !items.isEmpty else { return }
-        journal.appendBackfill(items)
-        print("SortStore: backfilled \(items.count) pre-journal item(s) into the swipe journal")
+    // MARK: Import of pre-journal history
+
+    private struct OldSwipe: Decodable {
+        let eventId: String
+        let itemId: String
+        let monthKey: String
+        let state: String
+        let at: String
+        let asset: JournalEvent.Asset?
     }
 
-    // MARK: Restore from the swipe journal
+    /// First run: copies the old swipe journal, the queued album decisions and
+    /// (when there is no old journal) SwiftData's own history into the journal.
+    /// The old files are left where they are. Every draft has an id that comes
+    /// out the same on every run, so a kill half way just finishes next launch.
+    private func importLegacy(_ legacy: LegacySources, into journal: EventJournal) {
+        guard !journal.importFinished,
+              legacy.swipeJournalURL != nil || legacy.albumsDirectory != nil else { return }
+        var drafts: [JournalDraft] = []
+        var failures: [String] = []
+        let fm = FileManager.default
 
-    /// Rebuilds sort state from the journal's latest-per-item map, only when
-    /// no AssetSortRecord exists (a lost or quarantined SwiftData store).
-    /// Not a user action: no streak bump, no journaling, one save.
-    /// Returns how many items were restored.
-    @discardableResult
-    func restore(from latest: [String: SwipeJournal.Latest]) -> Int {
-        guard stateCache.isEmpty, !latest.isEmpty else { return 0 }
-        var restored = 0
-        for (id, entry) in latest {
-            let at = SwipeJournal.date(fromISO: entry.at) ?? Date()
-            if id.hasPrefix(SwipeJournal.monthItemPrefix) {
-                let key = String(id.dropFirst(SwipeJournal.monthItemPrefix.count))
-                let meta = MonthSortMeta(monthKey: key, manuallyMarkedSorted: entry.state == "sorted")
-                meta.updatedAt = at
-                context.insert(meta)
-                if meta.manuallyMarkedSorted { manuallySortedMonths.insert(key) }
-            } else if let state = SortState(rawValue: entry.state) {
-                let record = AssetSortRecord(assetLocalID: id, monthKey: entry.monthKey, state: state)
-                record.updatedAt = at
-                context.insert(record)
-                stateCache[id] = state
-            } else {
+        let oldURL = legacy.swipeJournalURL.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
+        if let oldURL {
+            do {
+                for line in try Data(contentsOf: oldURL).split(separator: 0x0A) {
+                    do {
+                        let old = try JSONDecoder().decode(OldSwipe.self, from: Data(line))
+                        var draft = JournalDraft.swipe(itemId: old.itemId, monthKey: old.monthKey,
+                                                       state: old.state, asset: old.asset)
+                        draft.eventId = old.eventId
+                        draft.at = old.at
+                        drafts.append(draft)
+                    } catch {
+                        // A torn line from a kill; the old file keeps it.
+                        print("SortStore.import: skipping unparsable old line: \(error)")
+                    }
+                }
+            } catch { failures.append("old journal: \(error)") }
+        } else {
+            do { drafts += try swiftDataHistory() } catch { failures.append("saved marks: \(error)") }
+        }
+
+        if let root = legacy.albumsDirectory, fm.fileExists(atPath: root.path) {
+            do {
+                for albumId in try fm.contentsOfDirectory(atPath: root.path).sorted() {
+                    let file = root.appendingPathComponent(albumId).appendingPathComponent("pending.json")
+                    guard fm.fileExists(atPath: file.path) else { continue }
+                    do {
+                        let queued = try JSONDecoder().decode([PendingRemoteDecision].self, from: Data(contentsOf: file))
+                        let written = try fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+                        for entry in queued {
+                            var draft = JournalDraft.albumDecision(
+                                albumId: albumId, mediaKey: entry.mediaKey, decision: entry.decision?.rawValue)
+                            draft.eventId = Self.importID("pending", albumId, entry.mediaKey, entry.decision?.rawValue ?? "")
+                            draft.at = written.map(EventJournal.isoString)
+                            drafts.append(draft)
+                        }
+                    } catch { failures.append("\(albumId) queue: \(error)") }
+                }
+            } catch { failures.append("album queues: \(error)") }
+        }
+
+        do {
+            try journal.importDrafts(drafts, finished: failures.isEmpty)
+        } catch { failures.append("\(error)") }
+        if !failures.isEmpty {
+            saveError = "Import: " + failures.joined(separator: "; ")
+            print("SortStore.import: \(saveError ?? "")")
+        }
+    }
+
+    private func swiftDataHistory() throws -> [JournalDraft] {
+        let records = try context.fetch(FetchDescriptor<AssetSortRecord>())
+            .filter { $0.state != .unsorted }
+        let metas = try context.fetch(FetchDescriptor<MonthSortMeta>())
+        func draft(_ item: String, _ month: String, _ state: String, _ at: Date) -> JournalDraft {
+            var draft = JournalDraft.swipe(itemId: item, monthKey: month, state: state)
+            draft.eventId = Self.importID("backfill", item, state)
+            draft.at = EventJournal.isoString(at)
+            return draft
+        }
+        return records.map { draft($0.assetLocalID, $0.monthKey, $0.stateRaw, $0.updatedAt) }
+            + metas.map { draft(EventJournal.monthItemPrefix + $0.monthKey, $0.monthKey,
+                                $0.manuallyMarkedSorted ? "sorted" : "unsorted", $0.updatedAt) }
+    }
+
+    /// Stable across runs and within the server's 64-character limit.
+    private static func importID(_ parts: String...) -> String {
+        SHA256.hash(data: Data(parts.joined(separator: "\u{1F}").utf8))
+            .prefix(24).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: Restore
+
+    private static func albumItemID(_ albumId: String, _ mediaKey: String) -> String {
+        "gphotos:\(albumId):\(mediaKey)"
+    }
+
+    private static func sortState(forDecision decision: String?) -> SortState {
+        switch decision {
+        case "keep": return .kept
+        case "skip": return .skipped
+        default: return .unsorted
+        }
+    }
+
+    /// The last thing the journal says about each item, group and month.
+    private struct LocalChoices {
+        var items: [String: (state: SortState, monthKey: String, at: String)] = [:]
+        var groups: [String: (resolved: Bool, at: String)] = [:]
+        var months: [String: (sorted: Bool, at: String)] = [:]
+    }
+
+    private func localChoices(_ journal: EventJournal) -> LocalChoices {
+        var out = LocalChoices()
+        func item(_ id: String, _ state: SortState, _ month: String, _ at: String) {
+            if let current = out.items[id], current.at > at { return }
+            out.items[id] = (state, month, at)
+        }
+        for e in journal.events() {
+            switch e.kind {
+            case .swipe:
+                guard let id = e.itemId, let raw = e.state, let month = e.monthKey else { continue }
+                if id.hasPrefix(EventJournal.monthItemPrefix) {
+                    let key = String(id.dropFirst(EventJournal.monthItemPrefix.count))
+                    if let current = out.months[key], current.at > e.at { continue }
+                    out.months[key] = (raw == "sorted", e.at)
+                } else if let state = SortState(rawValue: raw) {
+                    item(id, state, month, e.at)
+                }
+            case .group:
+                guard let key = e.groupKey, let resolved = e.resolved else { continue }
+                if let current = out.groups[key], current.at > e.at { continue }
+                out.groups[key] = (resolved, e.at)
+            case .albumDecision:
+                guard let album = e.albumId, let media = e.mediaKey else { continue }
+                item(Self.albumItemID(album, media), Self.sortState(forDecision: e.decision),
+                     Self.remoteMonthKeyPrefix + album, e.at)
+            case .albumTrim:
+                continue
+            }
+        }
+        return out
+    }
+
+    private func rebuild(from journal: EventJournal) {
+        let local = localChoices(journal)
+        guard !local.items.isEmpty || !local.groups.isEmpty || !local.months.isEmpty else { return }
+        for (id, c) in local.items { write(c.state, id: id, monthKey: c.monthKey, at: Self.date(c.at)) }
+        for (key, c) in local.groups { writeGroup(key, resolved: c.resolved) }
+        for (key, c) in local.months { writeMonth(key, sorted: c.sorted, at: Self.date(c.at)) }
+        saveRestored()
+    }
+
+    /// Once per launch: fills in what the server knows and the phone does not.
+    /// The newer of the two wins; an item the journal never mentions takes the
+    /// server's only if the phone has not decided it. Marks only: nothing is
+    /// journaled, deleted, uploaded or queued.
+    func restoreFromServer() async {
+        guard let journal else { return }
+        let server: RestorePayload
+        do { server = try await journal.fetchRestore() } catch {
+            print("SortStore: server restore skipped, fetch failed: \(error)")
+            return
+        }
+        // Read after the await, so a swipe made during the fetch counts.
+        let local = localChoices(journal)
+        var changed = false
+        func take(_ serverAt: String, over localAt: String?, undecided: Bool) -> Bool {
+            if let localAt { return serverAt > localAt }
+            return undecided
+        }
+        var items = server.items
+        var months: [String: RestorePayload.Item] = [:]
+        for (id, entry) in server.items where id.hasPrefix(EventJournal.monthItemPrefix) {
+            months[String(id.dropFirst(EventJournal.monthItemPrefix.count))] = entry
+            items[id] = nil
+        }
+        var states: [String: (SortState, String, String)] = [:]
+        for (id, entry) in items {
+            guard let state = SortState(rawValue: entry.state) else {
                 print("SortStore.restore: skipping \(id), unknown state \(entry.state)")
                 continue
             }
-            restored += 1
+            states[id] = (state, entry.monthKey, entry.at)
         }
-        do { try context.save() } catch { print("SortStore.restore: SAVE FAILED, restored state is in memory only: \(error)") }
-        print("SortStore.restore: rebuilt \(restored) item(s) from the swipe journal")
-        objectWillChange.send()
-        return restored
+        for (album, payload) in server.albums {
+            for (media, d) in payload.decisions {
+                let id = Self.albumItemID(album, media)
+                if let current = states[id], current.2 > d.at { continue }
+                states[id] = (Self.sortState(forDecision: d.decision), Self.remoteMonthKeyPrefix + album, d.at)
+            }
+        }
+        for (id, (state, month, at)) in states
+        where take(at, over: local.items[id]?.at, undecided: self.state(forID: id) == .unsorted) {
+            write(state, id: id, monthKey: month, at: Self.date(at))
+            changed = true
+        }
+        for (key, group) in server.groups
+        where take(group.at, over: local.groups[key]?.at, undecided: !isGroupResolved(key)) {
+            writeGroup(key, resolved: group.resolved)
+            changed = true
+        }
+        for (key, entry) in months
+        where take(entry.at, over: local.months[key]?.at, undecided: !isMonthManuallySorted(key)) {
+            writeMonth(key, sorted: entry.state == "sorted", at: Self.date(entry.at))
+            changed = true
+        }
+        if changed { saveRestored() }
     }
 
-    /// Last resort when the local journal is gone too: ask the server's log.
-    /// Skipped (loudly) if the fetch fails; skipped silently if the store filled in meanwhile.
-    @discardableResult
-    func restoreFromServerIfEmpty(fetch: () async throws -> [String: SwipeJournal.Latest]) async -> Int {
-        guard stateCache.isEmpty else { return 0 }
-        do { return restore(from: try await fetch()) } catch {
-            print("SortStore: server swipe restore skipped, fetch failed: \(error)")
-            return 0
+    private static func date(_ iso: String) -> Date { EventJournal.date(fromISO: iso) ?? Date() }
+
+    private func saveRestored() {
+        do { try context.save() } catch {
+            saveError = "Restore: \(error)"
+            print("SortStore.restore: SAVE FAILED, restored state is in memory only: \(error)")
         }
+        objectWillChange.send()
     }
 
     // MARK: Streak
@@ -148,7 +316,11 @@ final class SortStore: ObservableObject {
     func recordActivity() {
         let today = Calendar.current.startOfDay(for: Date())
         if streakCountedDay == today { return }
-        guard let record = try? fetchOrCreateStreak() else { return }
+        let record: StreakRecord
+        do { record = try fetchOrCreateStreak() } catch {
+            saveError = "Streak: \(error)"
+            return
+        }
         let lastDay = Calendar.current.startOfDay(for: record.lastActiveDay)
         if lastDay == today {
             // already counted today, no-op
@@ -160,7 +332,7 @@ final class SortStore: ObservableObject {
             record.count = 1
             record.lastActiveDay = today
         }
-        try? context.save()
+        do { try context.save() } catch { saveError = "Streak: \(error)" }
         streakCountedDay = today
         // Only on a real change, for the same reason as the early return above.
         if streakCount != record.count { streakCount = record.count }
@@ -203,32 +375,130 @@ final class SortStore: ObservableObject {
         return ((try? context.fetch(descriptor)) ?? []).map(\.updatedAt)
     }
 
-    func setState(_ state: SortState, for asset: PHAsset, monthKey: String) {
-        setState(state, forID: asset.localIdentifier, monthKey: monthKey, assetMeta: .init(
-            creationDate: asset.creationDate.map(SwipeJournal.isoString),
+    /// One asset's new state, as part of a batch.
+    struct Mark {
+        let id: String
+        let state: SortState
+        let monthKey: String
+        var asset: JournalEvent.Asset?
+    }
+
+    static func mark(_ state: SortState, for asset: PHAsset, monthKey: String) -> Mark {
+        Mark(id: asset.localIdentifier, state: state, monthKey: monthKey, asset: .init(
+            creationDate: asset.creationDate.map(EventJournal.isoString),
             pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight, mediaType: asset.mediaType.rawValue))
     }
 
-    /// `recordsActivity: false` is for re-seeding the cache from the server
-    /// when a remote deck opens: that is not the user sorting anything, so it
-    /// must not bump the streak.
+    func setState(_ state: SortState, for asset: PHAsset, monthKey: String) throws {
+        try setStates([Self.mark(state, for: asset, monthKey: monthKey)])
+    }
+
+    func setState(_ state: SortState, forID id: String, monthKey: String) throws {
+        try setStates([Mark(id: id, state: state, monthKey: monthKey)])
+    }
+
+    /// The one write path for a user's choices, undo included. The journal
+    /// comes first and in one fsync: if it throws, nothing here has changed
+    /// and the caller must leave the screen as it was.
     ///
-    /// Every call is journaled first (undo included: it is a user action).
-    func setState(_ state: SortState, forID id: String, monthKey: String, recordsActivity: Bool = true,
-                  assetMeta: SwipeJournal.Event.Asset? = nil) {
-        journal?.append(itemId: id, monthKey: monthKey, state: state.rawValue, asset: assetMeta)
+    /// "remote:<albumId>" ids are album decisions and journaled as such.
+    func setStates(_ marks: [Mark], resolvedGroups: [String] = [], unresolvedGroups: [String] = []) throws {
+        var drafts: [JournalDraft] = marks.map { mark in
+            let albumPrefix = Self.remoteMonthKeyPrefix
+            if mark.monthKey.hasPrefix(albumPrefix) {
+                let albumId = String(mark.monthKey.dropFirst(albumPrefix.count))
+                let itemPrefix = Self.albumItemID(albumId, "")
+                if mark.id.hasPrefix(itemPrefix) {
+                    let decision = mark.state == .kept ? "keep" : mark.state == .skipped ? "skip" : nil
+                    return .albumDecision(albumId: albumId, mediaKey: String(mark.id.dropFirst(itemPrefix.count)),
+                                          decision: decision)
+                }
+            }
+            return .swipe(itemId: mark.id, monthKey: mark.monthKey, state: mark.state.rawValue, asset: mark.asset)
+        }
+        drafts += resolvedGroups.map { .group($0, resolved: true) }
+        drafts += unresolvedGroups.map { .group($0, resolved: false) }
+
+        try commit(drafts) {
+            for mark in marks { write(mark.state, id: mark.id, monthKey: mark.monthKey, at: Date(), caching: false) }
+            for key in resolvedGroups { writeGroup(key, resolved: true, caching: false) }
+            for key in unresolvedGroups { writeGroup(key, resolved: false, caching: false) }
+        }
+
+        for mark in marks { stateCache[mark.id] = mark.state }
+        resolvedGroupCache.formUnion(resolvedGroups)
+        resolvedGroupCache.subtract(unresolvedGroups)
+        if let last = marks.last {
+            // "remote:<albumId>" keys are recorded too: MyLifeView's cold-launch
+            // resume (AutoOpenTarget) reopens the remote deck from them.
+            UserDefaults.standard.set(last.monthKey, forKey: Self.lastSwipedMonthKeyDefaultsKey)
+        }
+        if marks.contains(where: { $0.state != .unsorted }) { recordActivity() }
+    }
+
+    /// Journal, then SwiftData. A failed save is rolled back and thrown, so the
+    /// screen never shows a mark the phone's store does not have.
+    private func commit(_ drafts: [JournalDraft], apply: () -> Void) throws {
+        try journal?.append(drafts)
+        apply()
+        do { try context.save() } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    private func write(_ state: SortState, id: String, monthKey: String, at: Date, caching: Bool = true) {
         if let existing = record(forID: id) {
             existing.state = state
-            existing.updatedAt = Date()
+            existing.updatedAt = at
         } else {
-            context.insert(AssetSortRecord(assetLocalID: id, monthKey: monthKey, state: state))
+            let record = AssetSortRecord(assetLocalID: id, monthKey: monthKey, state: state)
+            record.updatedAt = at
+            context.insert(record)
         }
-        try? context.save()
-        stateCache[id] = state
-        // "remote:<albumId>" keys are recorded too: MyLifeView's cold-launch
-        // resume (AutoOpenTarget) reopens the remote deck from them.
-        UserDefaults.standard.set(monthKey, forKey: Self.lastSwipedMonthKeyDefaultsKey)
-        if state != .unsorted && recordsActivity { recordActivity() }
+        if caching { stateCache[id] = state }
+    }
+
+    private func writeGroup(_ key: String, resolved: Bool, caching: Bool = true) {
+        let descriptor = FetchDescriptor<CompareGroupResolution>(predicate: #Predicate { $0.groupKey == key })
+        let existing = (try? context.fetch(descriptor)) ?? []
+        if resolved {
+            if existing.isEmpty { context.insert(CompareGroupResolution(groupKey: key)) }
+            if caching { resolvedGroupCache.insert(key) }
+        } else {
+            existing.forEach(context.delete)
+            if caching { resolvedGroupCache.remove(key) }
+        }
+    }
+
+    private func writeMonth(_ monthKey: String, sorted: Bool, at: Date, caching: Bool = true) {
+        let descriptor = FetchDescriptor<MonthSortMeta>(predicate: #Predicate { $0.monthKey == monthKey })
+        if let existing = try? context.fetch(descriptor).first {
+            existing.manuallyMarkedSorted = sorted
+            existing.updatedAt = at
+        } else {
+            let meta = MonthSortMeta(monthKey: monthKey, manuallyMarkedSorted: sorted)
+            meta.updatedAt = at
+            context.insert(meta)
+        }
+        guard caching else { return }
+        if sorted {
+            manuallySortedMonths.insert(monthKey)
+        } else {
+            manuallySortedMonths.remove(monthKey)
+        }
+    }
+
+    /// A trim of an album video. Kept only in the journal; the listing brings it back.
+    func saveAlbumTrim(_ trim: RemoteTrim, albumId: String, mediaKey: String) throws {
+        try journal?.append([.albumTrim(albumId: albumId, mediaKey: mediaKey,
+                                        startSec: trim.startSec, endSec: trim.endSec)])
+    }
+
+    func decideAlbum(_ decision: RemoteDecision?, albumId: String, mediaKey: String) throws {
+        try setStates([Mark(id: Self.albumItemID(albumId, mediaKey),
+                            state: Self.sortState(forDecision: decision?.rawValue),
+                            monthKey: Self.remoteMonthKeyPrefix + albumId)])
     }
 
     /// Bulk re-seed of cached states, used when a remote deck opens and
@@ -260,7 +530,7 @@ final class SortStore: ObservableObject {
             }
             stateCache[id] = state
         }
-        try? context.save()
+        do { try context.save() } catch { saveError = "Album marks: \(error)" }
     }
 
     static let remoteMonthKeyPrefix = "remote:"
@@ -287,16 +557,15 @@ final class SortStore: ObservableObject {
         manuallySortedMonths.contains(monthKey)
     }
 
-    func setMonthManuallySorted(_ sorted: Bool, monthKey: String) {
-        journal?.append(itemId: SwipeJournal.monthItemPrefix + monthKey, monthKey: monthKey, state: sorted ? "sorted" : "unsorted")
-        let descriptor = FetchDescriptor<MonthSortMeta>(predicate: #Predicate { $0.monthKey == monthKey })
-        if let existing = try? context.fetch(descriptor).first {
-            existing.manuallyMarkedSorted = sorted
-            existing.updatedAt = Date()
-        } else {
-            context.insert(MonthSortMeta(monthKey: monthKey, manuallyMarkedSorted: sorted))
+    private func monthDraft(_ monthKey: String, sorted: Bool) -> JournalDraft {
+        .swipe(itemId: EventJournal.monthItemPrefix + monthKey, monthKey: monthKey,
+               state: sorted ? "sorted" : "unsorted")
+    }
+
+    func setMonthManuallySorted(_ sorted: Bool, monthKey: String) throws {
+        try commit([monthDraft(monthKey, sorted: sorted)]) {
+            writeMonth(monthKey, sorted: sorted, at: Date(), caching: false)
         }
-        try? context.save()
         if sorted {
             manuallySortedMonths.insert(monthKey)
         } else {
@@ -313,20 +582,18 @@ final class SortStore: ObservableObject {
     /// month back to .unsorted so remainingCount becomes true again.
     /// .deleted is left alone — those assets are actually gone from
     /// PhotoKit, re-surfacing them as "to sort" would dangle.
-    func markMonthUnsorted(monthKey: String, assets: [PHAsset]) {
-        setMonthManuallySorted(false, monthKey: monthKey)
-        for asset in assets {
-            let state = stateCache[asset.localIdentifier] ?? .unsorted
-            guard state != .unsorted, state != .deleted else { continue }
-            setState(.unsorted, for: asset, monthKey: monthKey)
+    func markMonthUnsorted(monthKey: String, assets: [PHAsset]) throws {
+        let reset = assets.filter {
+            let state = stateCache[$0.localIdentifier] ?? .unsorted
+            return state != .unsorted && state != .deleted
+        }.map { Self.mark(.unsorted, for: $0, monthKey: monthKey) }
+        try commit([monthDraft(monthKey, sorted: false)]) {
+            writeMonth(monthKey, sorted: false, at: Date(), caching: false)
         }
-        // setMonthManuallySorted only republishes manuallySortedMonths, and
-        // setState above doesn't touch any @Published property at all (see
-        // stateCache's own doc comment) — so without an explicit republish
-        // here, a month whose assets were all reset but whose manual flag
-        // was never set would show no observable change and the card would
-        // stay stuck on its stale "Sorted" label, same class of bug commit
-        // 3ebf330 fixed for the flag-only case.
+        manuallySortedMonths.remove(monthKey)
+        try setStates(reset)
+        // stateCache is not @Published, so without this a month whose flag was
+        // never set would stay stuck on its stale "Sorted" label.
         objectWillChange.send()
     }
 
@@ -336,27 +603,14 @@ final class SortStore: ObservableObject {
         resolvedGroupCache.contains(groupKey)
     }
 
-    func markGroupResolved(_ groupKey: String) {
-        context.insert(CompareGroupResolution(groupKey: groupKey))
-        try? context.save()
-        resolvedGroupCache.insert(groupKey)
+    func markGroupResolved(_ groupKey: String) throws {
+        try setStates([], resolvedGroups: [groupKey])
     }
 
     /// Inverse of `markGroupResolved` — for undoing a Compare confirm, so the
-    /// group goes back to offering its "Compare" pill instead of staying
-    /// permanently resolved. Deletes the persisted row AND drops the key
-    /// from `resolvedGroupCache`: `isGroupResolved` below reads exclusively
-    /// from the cache (see its own doc comment on why), so a version of this
-    /// that only deleted the SwiftData row would leave the cache stale and
-    /// undo would silently do nothing — the exact class of cache/read-path
-    /// split that bit `AppState.init`'s SortStore construction ordering
-    /// earlier this project.
-    func unresolveGroup(_ groupKey: String) {
-        let descriptor = FetchDescriptor<CompareGroupResolution>(predicate: #Predicate { $0.groupKey == groupKey })
-        for resolution in (try? context.fetch(descriptor)) ?? [] {
-            context.delete(resolution)
-        }
-        try? context.save()
-        resolvedGroupCache.remove(groupKey)
+    /// group goes back to offering its "Compare" pill. `isGroupResolved` reads
+    /// only the cache, so both the row and the cache entry must go.
+    func unresolveGroup(_ groupKey: String) throws {
+        try setStates([], unresolvedGroups: [groupKey])
     }
 }

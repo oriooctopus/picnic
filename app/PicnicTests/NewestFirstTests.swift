@@ -26,10 +26,6 @@ final class NewestFirstTests: XCTestCase {
                 counts: RemoteAlbumCounts(total: items.count, keep: 0, skip: 0, undecided: items.count, downloaded: 0),
                 items: items)
         }
-        func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
-            RemoteAlbumCounts(total: items.count, keep: 0, skip: 0, undecided: items.count, downloaded: 0)
-        }
-        func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {}
     }
 
     private func id(_ i: Int) -> String { "gphotos:a:k\(i)" }

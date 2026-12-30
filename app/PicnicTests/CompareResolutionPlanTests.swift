@@ -65,6 +65,7 @@ final class CompareResolutionPlanTests: XCTestCase {
             photoLibrary: PhotoLibraryService(),
             onResolve: { toDelete, kept, _ in
                 onResolve(toDelete.map(\.localIdentifier), kept.map(\.localIdentifier))
+                return true
             }
         )
     }

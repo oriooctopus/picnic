@@ -19,6 +19,8 @@ final class JobRuntime {
     private let pathSource: NetworkPathSource
     private let trimCandidates: (TrimReplaceStore) async -> [TrimBackfillCandidate]
 
+    private let eventJournal: EventJournal?
+
     init(
         context: ModelContext,
         pathSource: NetworkPathSource,
@@ -33,7 +35,7 @@ final class JobRuntime {
         trimCandidates: @escaping (TrimReplaceStore) async -> [TrimBackfillCandidate] = { await TrimBackfillScanner.candidates(store: $0) },
         existingAssetIDs: @escaping ([String]) -> Set<String> = existingPhotoAssetIDs,
         fetchStatus: @escaping () async throws -> MirrorQueueStatus = MirrorClient.fetchStatus,
-        swipeJournal: SwipeJournal? = nil,
+        eventJournal: EventJournal? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.pathSource = pathSource
@@ -59,9 +61,12 @@ final class JobRuntime {
             async let o: Void = outfit.drainQueue(ignoreBackoff: ignoreBackoff)
             async let t: Void = trimReplace.drain(ignoreBackoff: ignoreBackoff)
             async let c: Void = scans.drain()
-            async let s: Void = swipeJournal?.drain(ignoreBackoff: ignoreBackoff) ?? ()
+            // Also the check-in: it sends with nothing waiting.
+            async let s: Void = eventJournal?.drain(ignoreBackoff: ignoreBackoff) ?? ()
             _ = await (m, r, o, t, c, s)
         })
+        drainCoordinator.onForeground = { eventJournal?.resetBackoff() }
+        self.eventJournal = eventJournal
     }
 
     /// Begins listening for network changes: a restored network drains everything.
@@ -94,6 +99,8 @@ final class JobRuntime {
     /// foreground events may drain.
     func launchWithoutDrain() {
         drainCoordinator.launchWithoutDrain()
+        // Sorting events need no photo access to be delivered.
+        Task { [eventJournal] in await eventJournal?.drain(ignoreBackoff: true) }
     }
 
     /// Bootstrap's launch sequence once photo access is settled.

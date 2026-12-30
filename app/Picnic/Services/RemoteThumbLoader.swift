@@ -30,7 +30,7 @@ struct RemoteThumbLoader {
             attempt += 1
             // A thrown error is a transport failure (offline, timeout, reset):
             // retry. A cancelled task also lands here and exits via the loop test.
-            guard let (data, response) = try? await session.data(from: url) else { continue }
+            guard let (data, response) = try? await session.data(for: ServerHeaders.request(for: url)) else { continue }
             switch (response as? HTTPURLResponse)?.statusCode {
             case 200:
                 if let image = UIImage(data: data) { return .image(image) }

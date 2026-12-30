@@ -165,7 +165,7 @@ enum RemoteDisplayCache {
     }
 
     private static func download(_ url: URL, session: URLSession) async throws -> Data {
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await session.data(for: ServerHeaders.request(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw RemoteAlbumError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
         }

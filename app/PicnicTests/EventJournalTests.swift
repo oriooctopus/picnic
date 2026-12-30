@@ -475,7 +475,7 @@ final class EventJournalTests: XCTestCase {
         XCTAssertEqual(s.state(forID: "b"), .markedForDelete)
         XCTAssertTrue(s.isMonthManuallySorted("2026-02"))
         XCTAssertTrue(s.isGroupResolved("g"))
-        XCTAssertEqual(s.state(forID: "gphotos:al:m"), .markedForDelete)
+        XCTAssertEqual(s.state(forID: "gphotos:al:m"), .skipped)
         XCTAssertEqual(j.events().count, 0, "a restore is not a sorting action")
     }
 
@@ -493,5 +493,29 @@ final class EventJournalTests: XCTestCase {
         XCTAssertFalse(s.isMonthManuallySorted("2026-02"))
         XCTAssertFalse(s.isGroupResolved("g"))
         XCTAssertEqual(s.state(forID: "gphotos:al:m"), .kept)
+    }
+
+    func testQuarantineMovesStoreFilesAndNeverDeletes() throws {
+        let store = dir.appendingPathComponent("default.store")
+        for suffix in ["", "-shm", "-wal"] { try Data("x".utf8).write(to: URL(fileURLWithPath: store.path + suffix)) }
+        let moved = try PersistenceController.quarantineStore(at: store, stamp: 7)
+        XCTAssertEqual(moved.map(\.lastPathComponent), ["default.store.corrupt-7", "default.store-shm.corrupt-7", "default.store-wal.corrupt-7"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.path))
+        for url in moved { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path)) }
+    }
+
+    func testLaunchDrainDrainsTheJournal() async throws {
+        let journal = makeJournal()
+        try journal.append(.swipe(itemId: "a", monthKey: "m", state: "kept"))
+        let container = try TestSupport.inMemoryContainer()
+        let runtime = JobRuntime(
+            context: ModelContext(container), pathSource: FakePathSource(),
+            existingAssetIDs: { _ in [] },
+            fetchStatus: { throw URLError(.notConnectedToInternet) },
+            eventJournal: journal)
+        defer { runtime.mirrorQueue.stopPolling() }
+        await runtime.launch(authorization: .authorized)
+        XCTAssertEqual(server.stored.values.compactMap { $0["itemId"] as? String }, ["a"])
+        withExtendedLifetime(container) {}
     }
 }
