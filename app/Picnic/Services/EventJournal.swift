@@ -236,6 +236,9 @@ final class EventJournal: ObservableObject {
     private var log: [JournalEvent] = []
     private var indexByID: [String: Int] = [:]
     private var held: Set<String> = []
+    /// The server's highest number for this install, when it was above ours (a
+    /// phone restored from an older backup). Numbering carries on from here.
+    private var counterFloor = 0
     /// Latest `at` on file. ISO strings of one format sort as dates.
     private var newestAt = ""
 
@@ -273,6 +276,7 @@ final class EventJournal: ObservableObject {
         let eventId: String?
         let installId: String?
         let imported: Bool?
+        let counter: Int?
     }
 
     private func load() {
@@ -308,6 +312,7 @@ final class EventJournal: ObservableObject {
                 log = []
                 indexByID = [:]
                 newestAt = ""
+                counterFloor = 0
                 installId = ""
                 importFinished = false
             }
@@ -332,6 +337,8 @@ final class EventJournal: ObservableObject {
                 remember(try JSONDecoder().decode(JournalEvent.self, from: line))
             } else if let id = header.installId {
                 installId = id
+            } else if let counter = header.counter {
+                counterFloor = max(counterFloor, counter)
             } else if header.imported == true {
                 importFinished = true
             } else {
@@ -395,7 +402,7 @@ final class EventJournal: ObservableObject {
     }
 
     private var highestSeq: Int {
-        log.reduce(0) { $1.installId == installId ? max($0, $1.seq) : $0 }
+        log.reduce(counterFloor) { $1.installId == installId ? max($0, $1.seq) : $0 }
     }
 
     // MARK: Append
@@ -639,7 +646,6 @@ final class EventJournal: ObservableObject {
     private func drainOnce() async throws {
         var sent: Set<String> = []
         var resentMissing = false
-        var renumbered = false
         var failure: Error?
         repeat {
             let batch = Array(unapplied().filter { !sent.contains($0.eventId) }.prefix(Self.batchSize))
@@ -657,26 +663,21 @@ final class EventJournal: ObservableObject {
             apply(reply, to: batch)
 
             if reply.install.installId == installId {
-                if reply.install.highestSeq > highestSeq, !renumbered {
-                    // The server has numbers this phone never issued (a restored
-                    // or copied phone), so new ones would collide with them.
-                    try startNewInstall()
-                    renumbered = true
-                    sent = []
-                } else {
-                    let lost = log.filter { event in
-                        event.installId == installId && reply.install.missing.contains {
-                            $0.count == 2 && $0[0] <= event.seq && event.seq <= $0[1]
-                        }
+                if reply.install.highestSeq > highestSeq {
+                    try jumpCounter(to: reply.install.highestSeq, refused: batch)
+                }
+                let lost = log.filter { event in
+                    event.installId == installId && reply.install.missing.contains {
+                        $0.count == 2 && $0[0] <= event.seq && event.seq <= $0[1]
                     }
-                    unsupplied = max(0, reply.install.missingCount - lost.count)
-                    if !resentMissing {
-                        // Once per pass: a server that keeps asking must not spin us.
-                        for event in lost where held.contains(event.eventId) {
-                            held.remove(event.eventId)
-                            sent.remove(event.eventId)
-                            resentMissing = true
-                        }
+                }
+                unsupplied = max(0, reply.install.missingCount - lost.count)
+                if !resentMissing {
+                    // Once per pass: a server that keeps asking must not spin us.
+                    for event in lost where held.contains(event.eventId) {
+                        held.remove(event.eventId)
+                        sent.remove(event.eventId)
+                        resentMissing = true
                     }
                 }
             }
@@ -705,31 +706,27 @@ final class EventJournal: ObservableObject {
         problems = kept + found.sorted { $0.key < $1.key }.map { JournalProblem(eventId: $0.key, reason: $0.value) }
     }
 
-    /// A new install id, with what is still waiting numbered again from 1.
-    /// Same eventId and `at`, so the server still recognises a duplicate.
-    private func startNewInstall() throws {
-        let old = installId
-        let pending = waiting()
-        installId = UUID().uuidString
-        installWritten = false
-        var seq = 0
-        let renumbered = pending.map { event -> JournalEvent in
+    /// The server has numbers this phone does not remember issuing: it was
+    /// restored from an older backup. Numbering jumps past them, on disk before
+    /// anything else is numbered. Events of this batch that the server refused
+    /// were made since the restore under numbers already used; they would lose
+    /// to the older choices, so each is made again as a new event with a new
+    /// number. The old records stay and are no longer listed.
+    private func jumpCounter(to serverHighest: Int, refused batch: [JournalEvent]) throws {
+        let refusedIDs = Set(problems.map(\.eventId))
+        let stale = batch.filter { refusedIDs.contains($0.eventId) && $0.seq <= serverHighest }
+        var seq = serverHighest
+        let again = stale.map { event -> JournalEvent in
             seq += 1
             var copy = event
-            copy.installId = installId
+            copy.eventId = UUID().uuidString
             copy.seq = seq
             return copy
         }
-        do {
-            try write(lines: renumbered.map { try encodeLine($0) })
-        } catch {
-            installId = old
-            installWritten = true
-            throw error
-        }
-        renumbered.forEach(remember)
-        unsupplied = 0
-        ServerHeaders.installId = installId
+        counterFloor = serverHighest
+        try write(lines: [try encodeLine(["counter": serverHighest])] + again.map { try encodeLine($0) })
+        again.forEach(remember)
+        problems.removeAll { problem in stale.contains { $0.eventId == problem.eventId } }
     }
 
     // MARK: Restore

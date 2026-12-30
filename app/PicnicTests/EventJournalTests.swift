@@ -68,6 +68,11 @@ final class MockEventServer {
             if omitFromHeld.contains(id) { continue }
             stored[id] = event
             held.append(id)
+            if let install = event["installId"] as? String, let seq = event["seq"] as? Int,
+               stored.contains(where: { $0.key != id && $0.value["installId"] as? String == install
+                                        && $0.value["seq"] as? Int == seq }) {
+                problems.append(["eventId": id, "index": held.count - 1, "reason": "seq is also used"])
+            }
             if let key = event["mediaKey"] as? String, refusedMediaKeys.contains(key) {
                 problems.append(["eventId": id, "index": held.count - 1, "reason": "unknown photo"])
             }
@@ -330,21 +335,57 @@ final class EventJournalTests: XCTestCase {
         XCTAssertEqual(journal().unsupplied, 1, "still shown after a relaunch")
     }
 
-    func testServerAheadOfPhoneStartsANewInstall() async throws {
+    /// A phone restored from an older backup: a choice made before it has heard
+    /// from the server reuses a number, and must still end up the newest.
+    func testRestoredPhoneJumpsItsCounterPastTheServers() async throws {
+        let state = journalURL.appendingPathExtension("state")
         let j = journal()
         try swipes(store(j), ["a", "b"])
-        let old = j.installId
-        server.highestSeqOverride = 100
-        server.omitFromHeld = [j.events()[1].eventId]
         await j.drain()
+        let backup = (try Data(contentsOf: journalURL), try Data(contentsOf: state))
+        try swipes(store(j), ["c", "d", "e"])
+        await j.drain()
+        try backup.0.write(to: journalURL)
+        try backup.1.write(to: state)
 
-        XCTAssertNotEqual(j.installId, old)
-        XCTAssertEqual(journal().installId, j.installId, "the new id survives a relaunch")
-        server.omitFromHeld = []
-        await j.drain(ignoreBackoff: true)
-        assertAllDelivered(j, made: 2)
-        XCTAssertEqual(server.stored.values.filter { $0["installId"] as? String == j.installId }.count, 1,
-                       "what was waiting is re-sent under the new install")
+        let restored = journal()
+        XCTAssertEqual(restored.installId, j.installId)
+        try restored.append([.swipe(itemId: "f", monthKey: "2026-01", state: "kept")])
+        XCTAssertEqual(restored.events().last?.seq, 3)
+        await restored.drain()
+
+        let numbers = server.stored.values.filter { $0["itemId"] as? String == "f" }.compactMap { $0["seq"] as? Int }
+        XCTAssertEqual(numbers.max(), 6)
+        XCTAssertTrue(restored.problems.isEmpty)
+        XCTAssertTrue(restored.waiting().isEmpty)
+        let next = try journal().append([.group("g", resolved: true)])
+        XCTAssertEqual(next.first?.seq, 7, "the jump survives a relaunch")
+    }
+
+    func testCheckInWithNothingWaitingJumpsTheCounterBeforeTheNextChoice() async throws {
+        let j = journal()
+        server.highestSeqOverride = 100
+        await j.drain()
+        XCTAssertEqual(try journal().append([.group("g", resolved: true)]).first?.seq, 101)
+    }
+
+    func testOldEntriesAreNumberedBeforeAnyNewChoice() throws {
+        let old = ["x", "y"].map {
+            #"{"eventId":"\#($0)","itemId":"\#($0)","monthKey":"2026-01","state":"kept","at":"2026-01-01T00:00:00.000Z"}"#
+        }.joined(separator: "\n") + "\n"
+        try Data(old.utf8).write(to: oldJournalURL)
+        let path = oldJournalURL.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path) }
+        let j = journal()
+        let s = try store(j, legacy: LegacySources(swipeJournalURL: oldJournalURL, albumsDirectory: nil))
+        XCTAssertThrowsError(try swipes(s, ["new"]), "not numbered ahead of the old entries")
+        XCTAssertTrue(j.events().isEmpty)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        try swipes(s, ["new"])
+        XCTAssertEqual(j.events().compactMap(\.itemId), ["x", "y", "new"])
+        XCTAssertEqual(j.events().map(\.seq), [1, 2, 3])
     }
 
     // MARK: the four kinds, undo, check-in

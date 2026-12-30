@@ -37,6 +37,10 @@ final class SortStore: ObservableObject {
 
     /// nil = no journaling (previews, unit tests that don't care); AppState always passes one.
     let journal: EventJournal?
+    private var legacy = LegacySources.none
+    /// The old records could not be read or copied yet. Nothing new may be
+    /// numbered until they are, or an old choice would outrank a newer one.
+    private var importBlocked = false
 
     /// Set when something could not be written or imported; views show "Not saved".
     @Published var saveError: String?
@@ -60,6 +64,7 @@ final class SortStore: ObservableObject {
                 .map(\.monthKey)
         )
         guard let journal else { return }
+        self.legacy = legacy
         let storeWasEmpty = stateCache.isEmpty
         importLegacy(legacy, into: journal)
         // A lost or quarantined SwiftData store is rebuilt from the journal.
@@ -86,6 +91,9 @@ final class SortStore: ObservableObject {
               legacy.swipeJournalURL != nil || legacy.albumsDirectory != nil else { return }
         var drafts: [JournalDraft] = []
         var failures: [String] = []
+        // Failures a later try can get past. Bad content is only reported.
+        var unread: [String] = []
+        importBlocked = false
         let fm = FileManager.default
 
         let oldURL = legacy.swipeJournalURL.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
@@ -104,13 +112,13 @@ final class SortStore: ObservableObject {
                         print("SortStore.import: skipping unparsable old line: \(error)")
                     }
                 }
-            } catch { failures.append("old journal: \(error)") }
+            } catch { unread.append("old journal: \(error)") }
         }
         let latest = Dictionary(drafts.compactMap { d in d.itemId.map { ($0, d) } },
                                 uniquingKeysWith: { a, b in (b.at ?? "") >= (a.at ?? "") ? b : a })
         do {
             drafts += try swiftDataHistory(missingFrom: oldURL == nil ? nil : latest)
-        } catch { failures.append("saved marks: \(error)") }
+        } catch { unread.append("saved marks: \(error)") }
 
         var queuedKeys: Set<String> = []
         if let root = legacy.albumsDirectory, fm.fileExists(atPath: root.path) {
@@ -118,8 +126,13 @@ final class SortStore: ObservableObject {
                 for albumId in try fm.contentsOfDirectory(atPath: root.path).sorted() {
                     let file = root.appendingPathComponent(albumId).appendingPathComponent("pending.json")
                     guard fm.fileExists(atPath: file.path) else { continue }
+                    let data: Data
+                    do { data = try Data(contentsOf: file) } catch {
+                        unread.append("\(albumId) queue: \(error)")
+                        continue
+                    }
                     do {
-                        let queued = try JSONDecoder().decode([PendingRemoteDecision].self, from: Data(contentsOf: file))
+                        let queued = try JSONDecoder().decode([PendingRemoteDecision].self, from: data)
                         let written = try fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
                         for entry in queued {
                             var draft = JournalDraft.albumDecision(
@@ -131,7 +144,7 @@ final class SortStore: ObservableObject {
                         }
                     } catch { failures.append("\(albumId) queue: \(error)") }
                 }
-            } catch { failures.append("album queues: \(error)") }
+            } catch { unread.append("album queues: \(error)") }
         }
 
         // The old build dropped a queued album decision once the server took it.
@@ -155,13 +168,27 @@ final class SortStore: ObservableObject {
             drafts.append(draft)
         }
 
-        do {
-            try journal.importDrafts(drafts, finished: failures.isEmpty)
-        } catch { failures.append("\(error)") }
+        // All or nothing while something is unreadable, so numbers keep the
+        // order the choices were made in.
+        if unread.isEmpty {
+            do {
+                try journal.importDrafts(drafts, finished: failures.isEmpty)
+            } catch { unread.append("\(error)") }
+        }
+        importBlocked = !unread.isEmpty
+        failures += unread
         if !failures.isEmpty {
             saveError = "Import: " + failures.joined(separator: "; ")
             print("SortStore.import: \(saveError ?? "")")
         }
+    }
+
+    private struct OldHistoryNotImported: Error {}
+
+    /// Called before anything new is journaled.
+    private func requireImport() throws {
+        if importBlocked, let journal { importLegacy(legacy, into: journal) }
+        if importBlocked { throw OldHistoryNotImported() }
     }
 
     /// Marks only SwiftData has. With an old journal (`latest`, its newest
@@ -475,6 +502,7 @@ final class SortStore: ObservableObject {
     /// Journal, then SwiftData. A failed save is rolled back and thrown, so the
     /// screen never shows a mark the phone's store does not have.
     private func commit(_ drafts: [JournalDraft], apply: () -> Void) throws {
+        try requireImport()
         try journal?.append(drafts)
         apply()
         do { try context.save() } catch {
@@ -527,6 +555,7 @@ final class SortStore: ObservableObject {
 
     /// A trim of an album video. Kept only in the journal; the listing brings it back.
     func saveAlbumTrim(_ trim: RemoteTrim, albumId: String, mediaKey: String) throws {
+        try requireImport()
         try journal?.append([.albumTrim(albumId: albumId, mediaKey: mediaKey,
                                         startSec: trim.startSec, endSec: trim.endSec)])
     }
