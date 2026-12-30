@@ -99,8 +99,6 @@ struct RemoteAlbumSnapshot: Codable {
 /// `HTTPRemoteAlbumClient`.
 protocol RemoteAlbumClient {
     func fetchAlbum(albumId: String) async throws -> RemoteAlbumSnapshot
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts
-    func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws
 }
 
 enum RemoteAlbumError: Error, CustomStringConvertible {
@@ -142,10 +140,6 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         let counts: RemoteAlbumCounts
         let items: [WireItem]
     }
-    private struct WireDecisionResponse: Decodable {
-        let counts: RemoteAlbumCounts
-    }
-
     static func albumURL(albumId: String, path: String = "") -> URL {
         Config.reconcileURL(for: "/album/\(albumId)\(path)")
     }
@@ -169,6 +163,7 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         // limit. A guess, not a measurement.
         request.timeoutInterval = 30
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         let (data, response) = try await URLSession.shared.data(for: request)
         try Self.requireOK(response)
         return try Self.decodeSnapshot(data, albumId: albumId)
@@ -194,34 +189,6 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
         return RemoteAlbumSnapshot(counts: wire.counts, items: items)
     }
 
-    /// `decision` nil clears the item's decision (an undo back to undecided).
-    func postDecision(albumId: String, mediaKey: String, decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
-        var request = URLRequest(url: Self.albumURL(albumId: albumId, path: "/decision"))
-        request.timeoutInterval = Config.requestTimeout
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "mediaKey": mediaKey, "decision": decision.map { $0.rawValue as Any } ?? NSNull(),
-        ])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.requireOK(response)
-        try MirrorClient.requireReceipt(data, response, key: "counts")
-        return try JSONDecoder().decode(WireDecisionResponse.self, from: data).counts
-    }
-
-    func postTrim(albumId: String, mediaKey: String, trim: RemoteTrim) async throws {
-        var request = URLRequest(url: Self.albumURL(albumId: albumId, path: "/trim/\(mediaKey)"))
-        request.timeoutInterval = Config.requestTimeout
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(trim)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.requireOK(response)
-        try MirrorClient.requireReceipt(data, response, key: "trim")
-    }
-
     private static func requireOK(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw RemoteAlbumError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
@@ -229,7 +196,9 @@ struct HTTPRemoteAlbumClient: RemoteAlbumClient {
     }
 }
 
-/// A decision saved on the phone, waiting for the server to accept it.
+/// The shape of the old per-album outbox (`pending.json`). Nothing writes it
+/// any more; SortStore's first-run import reads it, and the deck uses it to
+/// remember what was decided while a listing was being fetched.
 struct PendingRemoteDecision: Codable, Equatable {
     let mediaKey: String
     /// nil = an undo back to undecided.
@@ -237,35 +206,30 @@ struct PendingRemoteDecision: Codable, Equatable {
 }
 
 /// True for a failure that means "could not reach the server" (offline,
-/// timeout, tailnet down), as opposed to the server answering with an error
-/// (`RemoteAlbumError.badStatus`). Only the first kind stays queued for later:
-/// a server that answered and refused will refuse again. A 5xx is a broken
-/// server, not a refusal, so it counts as the first kind.
+/// timeout, tailnet down, a server error or a login page), as opposed to the
+/// server answering with a refusal. Only the first kind falls back to the
+/// saved listing.
 func isUnreachable(_ error: Error) -> Bool {
     if case MirrorClientError.notTheServer = error { return true }
     if case RemoteAlbumError.badStatus(let code) = error, code >= 500 { return true }
     return error is URLError
 }
 
-/// What DeckViewModel talks to for a remote album.
+/// What DeckViewModel reads a remote album through.
 ///
 /// Offline support (swiping on the subway): every successful listing is
-/// saved to disk and served instead when the server is unreachable, and every
-/// decision goes to a durable outbox (`pending.json`) before any network call;
-/// `flushPending` POSTs it and removes each one once the server has answered.
-/// The card images themselves are already on disk via RemoteDisplayCache
-/// (DeckPrefetcher fills it 750 cards ahead while the deck is open online).
-/// A decision the server answered with an error still propagates to the
-/// caller, which reverts it (the server is the source of truth).
+/// saved to disk and served instead when the server is unreachable. Decisions
+/// and trims are not sent from here: they go into EventJournal, which sends
+/// them whether or not an album deck is open. The card images are already on
+/// disk via RemoteDisplayCache (DeckPrefetcher fills it 750 cards ahead while
+/// the deck is open online).
 struct RemoteAlbumService {
     /// The one album this app triages today.
     static let oliverAlbumId = "oliver-album"
 
     let albumId: String
     let client: RemoteAlbumClient
-    /// Holds `listing.json` and `pending.json`. Application Support, not
-    /// Caches: iOS may purge Caches under disk pressure, and the outbox holds
-    /// swipes that exist nowhere else.
+    /// Holds `listing.json`, in Application Support so iOS does not purge it.
     let storageDirectory: URL
 
     init(albumId: String, client: RemoteAlbumClient = HTTPRemoteAlbumClient(), storageDirectory: URL? = nil) {
@@ -297,7 +261,6 @@ struct RemoteAlbumService {
     }
 
     private var listingFile: URL { storageDirectory.appendingPathComponent("listing.json") }
-    private var pendingFile: URL { storageDirectory.appendingPathComponent("pending.json") }
 
     /// The server's listing (saved to disk on success), or, when the server is
     /// unreachable, the last saved listing with `isCached` true. Throws when
@@ -320,64 +283,8 @@ struct RemoteAlbumService {
         return try JSONDecoder().decode(RemoteAlbumSnapshot.self, from: Data(contentsOf: listingFile))
     }
 
-    /// Decisions waiting to be sent, oldest first. Throws on an unreadable
-    /// outbox rather than reading it as empty, which would silently lose swipes.
-    func pending() throws -> [PendingRemoteDecision] {
-        guard FileManager.default.fileExists(atPath: pendingFile.path) else { return [] }
-        return try JSONDecoder().decode([PendingRemoteDecision].self, from: Data(contentsOf: pendingFile))
-    }
-
-    /// Queues a decision to send later; a newer decision for the same item
-    /// replaces the older one.
-    func enqueue(_ decision: RemoteDecision?, mediaKey: String) throws {
-        let list = try pending().filter { $0.mediaKey != mediaKey }
-            + [PendingRemoteDecision(mediaKey: mediaKey, decision: decision)]
-        try write(list, to: pendingFile)
-    }
-
-    /// POSTs queued decisions oldest first, removing each one only after the
-    /// server answered. Stops at the first unreachable failure (it and the
-    /// rest stay queued for the next flush). A decision the server REJECTS is
-    /// dropped and its message returned in `rejected`, so one bad entry (e.g.
-    /// an item removed from the album) cannot block the queue forever.
-    /// `counts` is the server's totals after the last accepted POST.
-    ///
-    /// @MainActor is load-bearing: `enqueue` runs on the main actor (from a
-    /// swipe), so pinning this here too means each read-filter-write of
-    /// pending.json below runs without a swipe's write landing in between.
-    /// Off the main actor, a swipe made during a POST could be overwritten.
-    @MainActor
-    func flushPending() async throws
-        -> (counts: RemoteAlbumCounts?, rejected: [(entry: PendingRemoteDecision, message: String)]) {
-        var counts: RemoteAlbumCounts?
-        var rejected: [(entry: PendingRemoteDecision, message: String)] = []
-        // Re-read every time: a newer decision made during a POST replaces its
-        // entry, and the older one must not be sent after it.
-        while let entry = try pending().first {
-            do {
-                counts = try await decide(mediaKey: entry.mediaKey, entry.decision)
-            } catch where isUnreachable(error) {
-                break
-            } catch {
-                rejected.append((entry, "Couldn't save \(entry.decision?.rawValue ?? "undo"): \(error)"))
-            }
-            // Re-read rather than drop the first element: a swipe made while
-            // this POST was in flight may have changed the file.
-            try write(try pending().filter { $0 != entry }, to: pendingFile)
-        }
-        return (counts, rejected)
-    }
-
     private func write<T: Encodable>(_ value: T, to file: URL) throws {
         try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: file, options: .atomic)
-    }
-
-    func saveTrim(mediaKey: String, _ trim: RemoteTrim) async throws {
-        try await client.postTrim(albumId: albumId, mediaKey: mediaKey, trim: trim)
-    }
-
-    func decide(mediaKey: String, _ decision: RemoteDecision?) async throws -> RemoteAlbumCounts {
-        try await client.postDecision(albumId: albumId, mediaKey: mediaKey, decision: decision)
     }
 }

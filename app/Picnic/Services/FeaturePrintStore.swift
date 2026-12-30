@@ -173,6 +173,7 @@ enum CompareDistanceReport {
             request.httpMethod = "POST"
             request.timeoutInterval = 60
             request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+            ServerHeaders.apply(to: &request)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             do {
                 request.httpBody = try JSONEncoder().encode(Body(month: monthKey, photos: photos, pairs: finalPairs))

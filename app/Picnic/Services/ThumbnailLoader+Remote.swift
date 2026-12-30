@@ -32,7 +32,7 @@ extension ThumbnailLoader {
             return image
         }
         #endif
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await URLSession.shared.data(for: ServerHeaders.request(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw RemoteAlbumError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
         }

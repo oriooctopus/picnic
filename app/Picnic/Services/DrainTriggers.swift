@@ -19,6 +19,8 @@ final class DrainCoordinator {
     private var lastPathSatisfied: Bool?
     /// Other work waiting on the network (the offline download).
     var onRestored: () -> Void = {}
+    /// Runs before a foreground drain (the event journal resets its backoff).
+    var onForeground: () -> Void = {}
 
     init(drain: @escaping (_ ignoreBackoff: Bool) async -> Void) {
         self.drain = drain
@@ -38,6 +40,7 @@ final class DrainCoordinator {
 
     func sceneBecameActive() async {
         guard launchDrainDone else { return }
+        onForeground()
         await drain(false)
     }
 

@@ -52,6 +52,7 @@ enum MirrorClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
 
         var payload: [String: Any] = [
             // One id per delete, the same on every re-send: how the server tells
@@ -83,6 +84,7 @@ enum MirrorClient {
         var request = URLRequest(url: Config.mirrorQueueURL)
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         return request
     }
 

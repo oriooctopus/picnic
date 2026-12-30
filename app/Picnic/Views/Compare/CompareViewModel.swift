@@ -14,7 +14,7 @@ final class CompareViewModel: ObservableObject {
     /// resolveCompareGroup's doc comment for why that mattered. There is now
     /// no `SortStore` reference in this file at all: every persisted write a
     /// Compare confirm causes goes through this one closure.
-    private let onResolve: (_ toDelete: [PHAsset], _ kept: [PHAsset], _ groupID: String) -> Void
+    private let onResolve: (_ toDelete: [PHAsset], _ kept: [PHAsset], _ groupID: String) -> Bool
 
     @Published var fileSizes: [String: Int64] = [:]
     @Published var acceptedAssetIDs: Set<String> = []
@@ -53,7 +53,7 @@ final class CompareViewModel: ObservableObject {
     init(
         group: CompareGroup,
         photoLibrary: PhotoLibraryService,
-        onResolve: @escaping (_ toDelete: [PHAsset], _ kept: [PHAsset], _ groupID: String) -> Void
+        onResolve: @escaping (_ toDelete: [PHAsset], _ kept: [PHAsset], _ groupID: String) -> Bool
     ) {
         self.group = group
         self.photoLibrary = photoLibrary
@@ -149,7 +149,11 @@ final class CompareViewModel: ObservableObject {
         let toDelete = group.assets.filter { plan.deleteIDs.contains($0.localIdentifier) }
         let kept = group.assets.filter { plan.keptIDs.contains($0.localIdentifier) }
 
-        onResolve(toDelete, kept, group.id)
+        // Stays open on a failed save, so the group is not left looking resolved.
+        guard onResolve(toDelete, kept, group.id) else {
+            resolveError = "Not saved"
+            return
+        }
         if let notice = plan.notice {
             resolveNotice = notice
         } else {

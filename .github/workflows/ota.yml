@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   ota:
-    runs-on: macos-15
+    runs-on: macos-15-intel  # GitHub left Apple-silicon jobs queued until they were dropped on 2026-12-23 and 2026-12-29; Intel has the same Xcodes
     steps:
       - uses: actions/checkout@v4
 

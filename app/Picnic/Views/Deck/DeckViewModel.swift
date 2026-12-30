@@ -66,6 +66,8 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var remoteCounts: RemoteAlbumCounts?
     /// Remote only: last load/decision failure, shown as an alert.
     @Published var remoteError: String?
+    /// An action could not be written to the phone; nothing on screen moved.
+    @Published var notSaved = false
     /// Remote only: true until the first listing arrives (or fails).
     @Published private(set) var isLoadingRemote = false
     /// Remote only: swipes saved on the phone that the server has not
@@ -73,7 +75,7 @@ final class DeckViewModel: ObservableObject {
     /// still need a connection to count.
     @Published private(set) var remotePendingCount = 0
     /// Remote only: re-sends queued swipes each time the network comes back.
-    private var reconnectObserver: AnyCancellable?
+    private var journalObserver: AnyCancellable?
 
     @Published var orderedItems: [DeckItem] { didSet { refresh(follow: nil) } }
     /// Persisted directly via UserDefaults rather than @AppStorage: this
@@ -252,9 +254,7 @@ final class DeckViewModel: ObservableObject {
         refresh(follow: nil)
         // dropFirst: the current value is replayed on subscribe, and the
         // deck's own loadRemote() already flushes on open.
-        reconnectObserver = Connectivity.shared.$epoch.dropFirst().sink { [weak self] _ in
-            Task { await self?.flushRemotePending() }
-        }
+        journalObserver = sortStore.journal?.$revision.sink { [weak self] _ in self?.updatePendingCount() }
     }
 
     private func wireAvailability() {
@@ -387,7 +387,13 @@ final class DeckViewModel: ObservableObject {
             }
             await flushRemotePending()
             HangRecorder.shared.mark("loadRemote.flushed")
-            decidedDuringFetch = [:]
+            // Seeded with what is still waiting: one the server takes while the
+            // listing is in flight may be missing from that listing.
+            let waiting = sortStore.journal?.waitingAlbum(remote.albumId)
+            decidedDuringFetch = (waiting?.decisions ?? [:]).reduce(into: [:]) {
+                $0[$1.key] = .init(mediaKey: $1.key, decision: $1.value.flatMap(RemoteDecision.init))
+            }
+            trimsDuringFetch = (waiting?.trims ?? [:]).compactMapValues(Self.trim)
             let (snapshot, isCached) = try await remote.load()
             HangRecorder.shared.mark("loadRemote.loaded \(snapshot.items.count) cached=\(isCached)")
             // Unreachable: load() handed back the same saved listing we are
@@ -414,12 +420,22 @@ final class DeckViewModel: ObservableObject {
         guard let remote else { return }
         let viewing = keepCurrentCard ? currentItem?.id : nil
         var counts = snapshot.counts
+        // What the listing cannot know yet: actions still waiting in the
+        // journal, and (for a fresh listing) those made while it was fetched.
+        let waiting = sortStore.journal?.waitingAlbum(remote.albumId)
+        var newer = isCached ? [:] : decidedDuringFetch
+        for (key, decision) in waiting?.decisions ?? [:] {
+            newer[key] = .init(mediaKey: key, decision: decision.flatMap(RemoteDecision.init))
+        }
         if isCached {
+            // SortStore wins over the saved listing: it holds every swipe made
+            // on this phone, sent or not.
             var keep = 0, skip = 0
             var seeds: [(id: String, state: SortState)] = []
             for item in snapshot.items {
                 let local = sortStore.state(forID: item.id)
-                let state = local == .unsorted ? Self.sortState(item.decision) : local
+                let state = newer[item.mediaKey].map { Self.sortState($0.decision) }
+                    ?? (local == .unsorted ? Self.sortState(item.decision) : local)
                 seeds.append((item.id, state))
                 if state == .kept { keep += 1 } else if state == .skipped { skip += 1 }
             }
@@ -430,12 +446,9 @@ final class DeckViewModel: ObservableObject {
                                        downloaded: snapshot.counts.downloaded)
         } else {
             // Server states, then on top (later pairs win in seedStates) the
-            // swipes this listing predates: still queued, or made while it was
-            // being fetched (sent or not). One batched write: see seedStates.
+            // newer local ones. One batched write: see seedStates.
             var seeds = snapshot.items.map { (id: $0.id, state: Self.sortState($0.decision)) }
             let byKey = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.mediaKey, $0) })
-            var newer = decidedDuringFetch
-            for entry in try remote.pending() { newer[entry.mediaKey] = entry }
             for entry in newer.values {
                 guard let item = byKey[entry.mediaKey] else { continue }
                 seeds.append((item.id, Self.sortState(entry.decision)))
@@ -445,7 +458,12 @@ final class DeckViewModel: ObservableObject {
         }
         HangRecorder.shared.mark("loadRemote.seeded")
         remoteCounts = counts
-        remoteTrimOverrides = [:]
+        var trims = isCached ? [:] : trimsDuringFetch
+        trims.merge((waiting?.trims ?? [:]).compactMapValues(Self.trim)) { _, new in new }
+        remoteTrimOverrides = Dictionary(uniqueKeysWithValues: snapshot.items.compactMap { item in
+            trims[item.mediaKey].map { (item.id, $0) }
+        })
+        updatePendingCount()
         // orderedItems' didSet runs refresh(), which rebuilds visibleItems
         // (honoring hideSorted); the index below is into THAT list.
         let items = snapshot.items.map(DeckItem.remote)
@@ -470,50 +488,25 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
-    /// Sends everything in the outbox: after every online swipe, on open, and
-    /// on every reconnect. One flush runs at a time (two would POST the same
-    /// entry twice); a call during one waits for it and makes it go round
-    /// again, so a swipe queued as it finishes is not left behind.
-    /// Once the queue is empty the server's counts replace the local
-    /// estimate (while some are still queued, the server's counts would
-    /// leave those out). If the server rejected any, they go back to undecided
-    /// and the listing is reloaded so states and counter come from server
-    /// truth, with the error shown.
+    /// Asks the journal to send what is waiting. It also does this on its own
+    /// after every action, on launch, foreground and network return.
     func flushRemotePending() async {
-        guard let remote else { return }
-        flushAgain = true
-        if let flushTask { return await flushTask.value }
-        let task = Task {
-            var rejected: [(entry: PendingRemoteDecision, message: String)] = []
-            while flushAgain {
-                flushAgain = false
-                do {
-                    let result = try await remote.flushPending()
-                    rejected += result.rejected
-                    remotePendingCount = try remote.pending().count
-                    if let counts = result.counts, remotePendingCount == 0 { remoteCounts = counts }
-                } catch {
-                    remoteError = "Couldn't send saved swipes: \(error)"
-                }
-            }
-            flushTask = nil  // before the reload below, which flushes again
-            guard !rejected.isEmpty else { return }
-            for (entry, _) in rejected {
-                decidedDuringFetch[entry.mediaKey] = nil
-                guard let item = orderedItems.first(where: { $0.remoteItem?.mediaKey == entry.mediaKey }) else { continue }
-                sortStore.setState(.unsorted, forID: item.id, monthKey: monthKey, recordsActivity: false)
-                undoStack.removeAll { $0.changes.contains { $0.assetID == item.id } }
-            }
-            await loadRemote()
-            remoteError = rejected.map(\.message).joined(separator: "\n")
-        }
-        flushTask = task
-        await task.value
+        await sortStore.journal?.drain(ignoreBackoff: true)
     }
-    private var flushTask: Task<Void, Never>?
-    private var flushAgain = false
+
+    private func updatePendingCount() {
+        guard let remote, let journal = sortStore.journal else { return }
+        remotePendingCount = journal.waitingAlbum(remote.albumId).decisions.count
+    }
+
+    private static func trim(_ event: JournalEvent) -> RemoteTrim? {
+        guard let start = event.startSec, let end = event.endSec else { return nil }
+        return RemoteTrim(startSec: start, endSec: end)
+    }
+
     /// Latest decision per mediaKey made since the last listing fetch began.
     private var decidedDuringFetch: [String: PendingRemoteDecision] = [:]
+    private var trimsDuringFetch: [String: RemoteTrim] = [:]
 
     /// The saved kept-range of a remote video (this session's save, else the
     /// server's), nil when untrimmed or not a remote video.
@@ -521,25 +514,19 @@ final class DeckViewModel: ObservableObject {
         remoteTrimOverrides[item.id] ?? item.remoteItem?.trim
     }
 
-    /// Optimistically remembers a remote video's kept range, then POSTs it.
-    /// The override is set BEFORE the await so reopening the trim bar while
-    /// the request is in flight already shows the new range. If the server
-    /// refuses, the override rolls back to what was saved before (not nil: an
-    /// earlier successful trim this session must survive a later failed one),
-    /// the error goes to `remoteError`, and false tells the deck to drop its
-    /// preview back to the saved range.
+    /// Saves a trim to the phone; false (and "Not saved") drops the deck's trim bar.
     func saveRemoteTrim(_ trim: RemoteTrim, on item: DeckItem) async -> Bool {
         guard let remote, let remoteItem = item.remoteItem else { return false }
-        let previous = remoteTrimOverrides[item.id]
-        remoteTrimOverrides[item.id] = trim
         do {
-            try await remote.saveTrim(mediaKey: remoteItem.mediaKey, trim)
-            return true
+            try sortStore.saveAlbumTrim(trim, albumId: remote.albumId, mediaKey: remoteItem.mediaKey)
         } catch {
-            remoteTrimOverrides[item.id] = previous
-            remoteError = "Couldn't save trim: \(error)"
+            print("DeckViewModel: trim not saved: \(error)")
+            notSaved = true
             return false
         }
+        remoteTrimOverrides[item.id] = trim
+        trimsDuringFetch[remoteItem.mediaKey] = trim
+        return true
     }
 
     /// Stored, not computed. The deck's view body reads this several times per
@@ -795,11 +782,12 @@ final class DeckViewModel: ObservableObject {
             decideRemote(.skip, on: item)
             return
         }
+        let previous = sortStore.state(forID: item.id)
+        guard save({ try sortStore.setState(.markedForDelete, forID: item.id, monthKey: monthKey) }) else { return }
         undoStack.append(UndoEntry(
-            changes: [.init(assetID: item.id, previousState: sortStore.state(forID: item.id))],
+            changes: [.init(assetID: item.id, previousState: previous)],
             compareGroupID: nil
         ))
-        sortStore.setState(.markedForDelete, forID: item.id, monthKey: monthKey)
         // follow: nil, not this asset's ID: when hideSorted filters it out,
         // reanchorCurrentIndex's nil branch just clamps currentIndex into
         // the (now shorter) range instead of trying to keep showing an
@@ -833,7 +821,9 @@ final class DeckViewModel: ObservableObject {
     /// what lets `undo()` reverse a whole resolution in one tap, and what
     /// keeps every SortState write behind this single source of truth (the
     /// same rule `refresh(follow:)`'s doc comment establishes).
-    func resolveCompareGroup(toDelete: [PHAsset], keeping kept: [PHAsset], groupID: String) {
+    /// False when nothing could be saved; the group then stays unresolved.
+    @discardableResult
+    func resolveCompareGroup(toDelete: [PHAsset], keeping kept: [PHAsset], groupID: String) -> Bool {
         // REMOTE GATE (compare): only reachable from CompareView, which a
         // remote deck never presents (groupByAssetID is empty there).
         precondition(!isRemote, "Compare is local-only")
@@ -843,21 +833,17 @@ final class DeckViewModel: ObservableObject {
         // reanchoring by this identity is what keeps the deck showing the
         // same photo instead of silently jumping to a neighbor.
         let previousItemID = currentItem?.id
-        var changes: [UndoEntry.Change] = []
-        for asset in toDelete {
-            // Previous state read BEFORE the write, same as every other
-            // undo-recording call site — reading it after would just record
-            // "was already markedForDelete" for everything.
-            changes.append(.init(assetID: asset.localIdentifier, previousState: sortStore.state(for: asset)))
-            sortStore.setState(.markedForDelete, for: asset, monthKey: monthKey)
+        // Previous states read BEFORE the write. One batch, so the marks and
+        // the group are all saved or none is.
+        let changes = (toDelete + kept).map {
+            UndoEntry.Change(assetID: $0.localIdentifier, previousState: sortStore.state(for: $0))
         }
-        for asset in kept {
-            changes.append(.init(assetID: asset.localIdentifier, previousState: sortStore.state(for: asset)))
-            sortStore.setState(.kept, for: asset, monthKey: monthKey)
-        }
+        let marks = toDelete.map { SortStore.mark(.markedForDelete, for: $0, monthKey: monthKey) }
+            + kept.map { SortStore.mark(.kept, for: $0, monthKey: monthKey) }
+        guard save({ try sortStore.setStates(marks, resolvedGroups: [groupID]) }) else { return false }
         undoStack.append(UndoEntry(changes: changes, compareGroupID: groupID))
-        sortStore.markGroupResolved(groupID)
         refresh(follow: previousItemID)
+        return true
     }
 
     /// Swipe right: keep. No PhotoKit action needed — nothing is deleted.
@@ -877,20 +863,21 @@ final class DeckViewModel: ObservableObject {
 
     /// `cropUndo`: the crop Save that triggered this keep, if any; it rides
     /// on the undo entry so `undo()`'s caller can revert the crop too.
-    func markKept(cropUndo: CropUndo? = nil) {
-        guard let item = currentItem else { return }
+    @discardableResult
+    func markKept(cropUndo: CropUndo? = nil) -> Bool {
+        guard let item = currentItem else { return false }
         // Remote: right swipe is a "keep" decision POSTed to the server (the
         // server CLI downloads kept items later). Nothing local to do.
         if item.isRemote {
-            decideRemote(.keep, on: item)
-            return
+            return decideRemote(.keep, on: item)
         }
+        let previous = sortStore.state(forID: item.id)
+        guard save({ try sortStore.setState(.kept, forID: item.id, monthKey: monthKey) }) else { return false }
         undoStack.append(UndoEntry(
-            changes: [.init(assetID: item.id, previousState: sortStore.state(forID: item.id))],
+            changes: [.init(assetID: item.id, previousState: previous)],
             compareGroupID: nil,
             cropUndo: cropUndo
         ))
-        sortStore.setState(.kept, forID: item.id, monthKey: monthKey)
         // See markForDelete()'s comment: follow: nil clamps currentIndex
         // into range, which both keeps a hideSorted-filtered photo's next
         // neighbor in place AND fixes the empty-deck bug (D2) when this was
@@ -900,50 +887,44 @@ final class DeckViewModel: ObservableObject {
         // already occupied by the next photo, so advancing again would skip
         // one.
         advanceOrSettle(afterSwipeOf: item)
+        return true
     }
 
-    /// Remote-album swipe: writes the SortStore cache optimistically, pushes
-    /// an undo entry, advances like a local swipe, and sends the decision
-    /// (`sendRemote`).
-    private func decideRemote(_ decision: RemoteDecision, on item: DeckItem) {
-        guard remote != nil, item.remoteItem != nil else { return }
+    /// Runs a write; on failure raises "Not saved" and returns false, and the
+    /// caller must leave the screen as it was.
+    private func save(_ write: () throws -> Void) -> Bool {
+        do {
+            try write()
+            return true
+        } catch {
+            print("DeckViewModel: not saved: \(error)")
+            notSaved = true
+            return false
+        }
+    }
+
+    /// Remote-album swipe: saves the decision to the journal, then pushes an
+    /// undo entry and advances like a local swipe.
+    @discardableResult
+    private func decideRemote(_ decision: RemoteDecision, on item: DeckItem) -> Bool {
+        guard let remote, let remoteItem = item.remoteItem else { return false }
         let previous = sortStore.state(forID: item.id)
-        let entry = UndoEntry(changes: [.init(assetID: item.id, previousState: previous)], compareGroupID: nil)
-        undoStack.append(entry)
-        sortStore.setState(Self.sortState(decision), forID: item.id, monthKey: monthKey)
+        guard save({ try sortStore.decideAlbum(decision, albumId: remote.albumId, mediaKey: remoteItem.mediaKey) })
+        else { return false }
+        noteDecision(decision, mediaKey: remoteItem.mediaKey, replacing: previous)
+        undoStack.append(UndoEntry(changes: [.init(assetID: item.id, previousState: previous)], compareGroupID: nil))
         refresh(follow: nil)
         if visibleItems.indices.contains(currentIndex), visibleItems[currentIndex].id == item.id {
             advance()
         }
-        sendRemote(decision, for: item, replacing: previous) { [weak self] in
-            self?.undoStack.removeAll { $0.id == entry.id }
-        }
+        return true
     }
 
-    /// Saves a remote decision (nil = back to undecided, from an undo) to the
-    /// on-disk outbox, then sends the outbox if online. LOAD-BEARING order:
-    /// disk first, always. Swipes used to be POSTed first and saved only when
-    /// that POST failed, each waiting in memory behind the one before; on a
-    /// connection that was up but dead (10 s timeout per swipe) killing the
-    /// app lost every swipe still waiting (Dec 29 2026).
-    /// `onRevert` undoes the caller's undo-stack change if the save fails.
-    private func sendRemote(_ decision: RemoteDecision?, for item: DeckItem, replacing previous: SortState,
-                            onRevert: @escaping () -> Void) {
-        guard let remote, let remoteItem = item.remoteItem else { return }
-        do {
-            try remote.enqueue(decision, mediaKey: remoteItem.mediaKey)
-            decidedDuringFetch[remoteItem.mediaKey] = .init(mediaKey: remoteItem.mediaKey, decision: decision)
-            remotePendingCount = try remote.pending().count
-            remoteCounts = remoteCounts?.applying(decision, replacing: Self.remoteDecision(previous))
-        } catch {
-            sortStore.setState(previous, forID: item.id, monthKey: monthKey, recordsActivity: false)
-            refresh(follow: item.id)
-            onRevert()
-            remoteError = "Couldn't save \(decision?.rawValue ?? "undo"): \(error)"
-            return
-        }
-        // Skipping the POST when known offline avoids a pointless timeout.
-        if !isOffline() { Task { await flushRemotePending() } }
+    /// Keeps the counter and the in-flight listing overlay in step with a
+    /// decision that was just saved.
+    private func noteDecision(_ decision: RemoteDecision?, mediaKey: String, replacing previous: SortState) {
+        decidedDuringFetch[mediaKey] = .init(mediaKey: mediaKey, decision: decision)
+        remoteCounts = remoteCounts?.applying(decision, replacing: Self.remoteDecision(previous))
     }
 
     /// Marks every still-unsorted photo before the current one (in deck
@@ -967,7 +948,8 @@ final class DeckViewModel: ObservableObject {
         }
         guard !toMark.isEmpty else { return 0 }
         let changes = toMark.map { UndoEntry.Change(assetID: $0.id, previousState: .unsorted) }
-        for item in toMark { sortStore.setState(.kept, forID: item.id, monthKey: monthKey) }
+        let marks = toMark.map { SortStore.Mark(id: $0.id, state: .kept, monthKey: monthKey) }
+        guard save({ try sortStore.setStates(marks) }) else { return 0 }
         undoStack.append(UndoEntry(changes: changes, compareGroupID: nil))
         refresh(follow: current.id)
         return toMark.count
@@ -1047,40 +1029,22 @@ final class DeckViewModel: ObservableObject {
     /// outside SortStore (a crop saved to Photos).
     @discardableResult
     func undo() -> UndoEntry? {
-        guard let last = undoStack.popLast() else { return nil }
-        // Write every change in the batch to SortStore, THEN refresh exactly
-        // once — not once per change. This used to remove(_:) from
-        // pendingDeleteIDs first (firing its own didSet recompute against a
-        // marks state that hadn't been written to SortStore yet — i.e.
-        // against stale data) and only then write SortStore and recompute a
-        // second time. pendingDeleteIDs is now purely derived inside
-        // refresh(), so there's nothing to mutate ahead of the SortStore
-        // writes, and exactly one refresh runs, against already-consistent
-        // state, regardless of whether the batch has 1 change or several.
-        for change in last.changes {
-            guard let item = orderedItems.first(where: { $0.id == change.assetID }) else { continue }
-            let undone = sortStore.state(forID: change.assetID)
-            sortStore.setState(change.previousState, forID: change.assetID, monthKey: monthKey)
-            // A remote decision lives on the server: send the restored one
-            // (nil = undecided). A refused undo puts the entry back.
-            if item.isRemote {
-                sendRemote(Self.remoteDecision(change.previousState), for: item, replacing: undone) { [weak self] in
-                    self?.undoStack.append(last)
-                }
-            }
+        guard let last = undoStack.last else { return nil }
+        // The whole batch (and, for a Compare confirm, the group going back to
+        // unresolved) is one journal write, then exactly one refresh against
+        // consistent state. A failed write keeps the entry for another try.
+        let restored = last.changes.compactMap { change -> (item: DeckItem, to: SortState, from: SortState)? in
+            guard let item = orderedItems.first(where: { $0.id == change.assetID }) else { return nil }
+            return (item, change.previousState, sortStore.state(forID: item.id))
         }
-        // A Compare-confirm batch also resolved the group (markGroupResolved
-        // in resolveCompareGroup above) — reversing every asset's SortState
-        // without also un-resolving the group would half-undo the action:
-        // the photos come back, but the deck's own isGroupResolved() read
-        // (see DeckView's compareGroup computation) would still hide the
-        // Compare pill forever, leaving no way to re-run the comparison.
-        // Runs before refresh() below so SortStore's resolvedGroupCache is
-        // already updated by the time refresh()'s @Published writes trigger
-        // DeckView's next body evaluation (that's where isGroupResolved()
-        // is actually read).
-        if let groupID = last.compareGroupID {
-            sortStore.unresolveGroup(groupID)
+        let marks = restored.map { SortStore.Mark(id: $0.item.id, state: $0.to, monthKey: monthKey) }
+        let groups = last.compareGroupID.map { [$0] } ?? []
+        guard save({ try sortStore.setStates(marks, unresolvedGroups: groups) }) else { return nil }
+        undoStack.removeLast()
+        for change in restored {
+            if let remoteItem = change.item.remoteItem {
+                noteDecision(Self.remoteDecision(change.to), mediaKey: remoteItem.mediaKey, replacing: change.from)
+            }
         }
         // Un-sorting an asset can grow visibleItems back (the restored photo
         // reappearing under hideSorted), which shifts every later index up —
@@ -1123,9 +1087,8 @@ final class DeckViewModel: ObservableObject {
             // Mirror jobs are armed BEFORE the delete and promoted after it, so a
             // kill mid-commit cannot lose the Google mirror (MirrorQueueStore.deleteMirrored).
             try await mirrorQueue.deleteMirrored(toDelete, photoLibrary: photoLibrary)
-            for asset in toDelete {
-                sortStore.setState(.deleted, for: asset, monthKey: monthKey)
-            }
+            let deleted = toDelete.map { SortStore.mark(.deleted, for: $0, monthKey: monthKey) }
+            _ = save { try sortStore.setStates(deleted) }
             undoStack.removeAll()
             // pendingDeleteIDs no longer needs an explicit removeAll(): every
             // asset just written above now reads back as .deleted, not

@@ -90,18 +90,18 @@ struct OutfitUploader {
     }
 
     func remove(_ job: OutfitImportJob) async throws {
-        let (_, response) = try await session.data(for: removeRequest(for: job))
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw OutfitClientError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
+        let (data, response) = try await session.data(for: removeRequest(for: job))
+        // The server answers {ok, removed: n}. A bare 2xx is not proof: a Wi-Fi
+        // login page is a 200 too, and taking it would drop the un-log.
+        try MirrorClient.requireReceipt(data, response, key: "removed")
     }
 
     func upload(_ job: OutfitImportJob) async throws {
         let jpeg = try await loadJPEG(job.assetID)
-        let (_, response) = try await session.data(for: request(for: job, jpeg: jpeg))
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 || http.statusCode == 201 else {
-            throw OutfitClientError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
+        let (data, response) = try await session.data(for: request(for: job, jpeg: jpeg))
+        // The server answers with the outfit it stored (or already had), so its
+        // id is the receipt; see remove().
+        try MirrorClient.requireReceipt(data, response, key: "id")
     }
 }
 
@@ -156,14 +156,18 @@ final class OutfitLogStore: ObservableObject {
     private var rerunRequested = false
     private var rerunIgnoresBackoff = false
     private let now: () -> Date
+    private let save: () throws -> Void
 
     init(
         context: ModelContext,
         upload: @escaping (OutfitImportJob) async throws -> Void = OutfitUploader().upload,
         remove: @escaping (OutfitImportJob) async throws -> Void = OutfitUploader().remove,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        save: (() throws -> Void)? = nil
     ) {
         self.context = context
+        // Injectable only so a test can make the write fail.
+        self.save = save ?? { try context.save() }
         self.upload = upload
         self.remove = remove
         self.now = now
@@ -217,46 +221,64 @@ final class OutfitLogStore: ObservableObject {
     /// un-log is still queued (Undo) restores its row instead: assetID is
     /// unique so there can't be a second row, and if the DELETE was never
     /// sent the server still has the outfit, so nothing needs re-sending.
-    func log(assetID: String, takenAt: Date) {
-        guard !loggedIDs.contains(assetID) else { return }
+    /// False means the phone could not save it: nothing changed, and the
+    /// caller must say "Not saved".
+    @discardableResult
+    func log(assetID: String, takenAt: Date) -> Bool {
+        guard !loggedIDs.contains(assetID) else { return true }
         if let job = job(for: assetID) {
-            job.status = job.statusBeforeRemove ?? "pending"
+            let (status, before, next) = (job.status, job.statusBeforeRemove, job.nextAttemptAt)
+            job.status = before ?? "pending"
             job.statusBeforeRemove = nil
             job.nextAttemptAt = nil
-            try? context.save()
-            loggedIDs.insert(assetID)
-            refreshCounts()
-            Task { await drainQueue() }
-            return
+            do { try save() } catch {
+                // Put the row back by hand: a later successful save must not
+                // carry this half-done change to disk.
+                (job.status, job.statusBeforeRemove, job.nextAttemptAt) = (status, before, next)
+                return false
+            }
+        } else {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = .current
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            let job = OutfitImportJob(assetID: assetID, takenAt: formatter.string(from: takenAt))
+            context.insert(job)
+            do { try save() } catch {
+                context.delete(job)
+                return false
+            }
         }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        context.insert(OutfitImportJob(assetID: assetID, takenAt: formatter.string(from: takenAt)))
-        try? context.save()
         loggedIDs.insert(assetID)
         refreshCounts()
         Task { await drainQueue() }
+        return true
     }
 
     /// Filled-hanger tap: un-log. The photo reads as not logged at once; the
     /// DELETE waits out `removeGrace` so the toast's Undo (log again) can
     /// cancel it locally. Durable across relaunch like any other job.
-    func unlog(assetID: String) {
-        guard loggedIDs.contains(assetID), let job = job(for: assetID) else { return }
+    /// False means the phone could not save it and the photo stays logged.
+    @discardableResult
+    func unlog(assetID: String) -> Bool {
+        guard loggedIDs.contains(assetID), let job = job(for: assetID) else { return true }
+        let (status, before, attempts, next) = (job.status, job.statusBeforeRemove, job.attemptCount, job.nextAttemptAt)
         job.statusBeforeRemove = job.status
         job.status = "removing"
         job.attemptCount = 0
         job.nextAttemptAt = now().addingTimeInterval(Self.removeGrace)
-        try? context.save()
+        do { try save() } catch {
+            (job.status, job.statusBeforeRemove, job.attemptCount, job.nextAttemptAt) = (status, before, attempts, next)
+            return false
+        }
         loggedIDs.remove(assetID)
         refreshCounts()
         Task {
             try? await Task.sleep(nanoseconds: UInt64((Self.removeGrace + 0.2) * 1_000_000_000))
             await drainQueue()
         }
+        return true
     }
 
     private func job(for assetID: String) -> OutfitImportJob? {

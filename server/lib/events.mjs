@@ -373,7 +373,13 @@ export class EventLog {
     };
     for (const [itemId, records] of byKey([...oldSwipes, ...events.filter((ev) => ev.kind === 'swipe')], 'itemId')) {
       const e = winner(records);
-      items.set(itemId, { state: e.state, monthKey: e.monthKey, at: e.at });
+      const item = { state: e.state, monthKey: e.monthKey, at: e.at };
+      // What another phone finds the photo by, since item ids are per phone.
+      // Only a complete one: the app cannot decode the answer around a partial one.
+      const described = records.filter((r) => typeof r.asset?.creationDate === 'string'
+        && ['pixelWidth', 'pixelHeight', 'mediaType'].every((k) => Number.isInteger(r.asset[k])));
+      if (described.length) item.asset = winner(described).asset;
+      items.set(itemId, item);
     }
     for (const [groupKey, records] of byKey(events.filter((ev) => ev.kind === 'group'), 'groupKey')) {
       const e = winner(records);

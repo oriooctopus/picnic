@@ -178,8 +178,8 @@ struct DeckView: View {
                         onBlockedDelete: { showToast(.deleteBlocked, seconds: 3) },
                         onDelete: { viewModel.markForDelete() },
                         onKeep: {
-                            viewModel.markKept(cropUndo: cropForNextKeep)
-                            cropForNextKeep = nil
+                            // Kept for the retry swipe when the save fails.
+                            if viewModel.markKept(cropUndo: cropForNextKeep) { cropForNextKeep = nil }
                         },
                         onDismiss: { Task { await exitDeck() } },
                         dragState: dragState,
@@ -404,6 +404,12 @@ struct DeckView: View {
                 )
             }
         }
+        // The write to the phone failed, so nothing was decided: put the card
+        // back where it was before the swipe threw it off screen.
+        .onChange(of: viewModel.notSaved) { _, failed in
+            if failed { cardResetNonce += 1 }
+        }
+        .alert("Not saved", isPresented: $viewModel.notSaved) { Button("OK") {} }
         .alert("Couldn't crop", isPresented: Binding(
             get: { cropError != nil },
             set: { if !$0 { cropError = nil } }
@@ -420,8 +426,7 @@ struct DeckView: View {
         } message: {
             Text(trimError ?? "")
         }
-        // Remote deck failures: album load, a decision POST (already
-        // reverted by the view model), or the current card's image.
+        // Remote deck failures: album load, or the current card's image.
         .alert("Remote album error", isPresented: Binding(
             get: { viewModel.remoteError != nil },
             set: { if !$0 { viewModel.remoteError = nil } }
@@ -743,6 +748,12 @@ struct DeckView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
+        // Beside shuffle, over the free space, so the title stays centred.
+        .overlay(alignment: .leading) {
+            NotBackedUpPill(journal: appState.journal, compact: true)
+                .padding(.leading, 76)
+                .padding(.top, 12)
+        }
         .contentShape(Rectangle())
         // Swipe-down-from-the-top exits the deck, same recipe AND same
         // unconditional bare dismiss() as Compare's own header
@@ -1107,10 +1118,16 @@ struct DeckView: View {
         return Button {
             guard let asset else { return }
             if isLogged {
-                outfitLog.unlog(assetID: asset.localIdentifier)
+                guard outfitLog.unlog(assetID: asset.localIdentifier) else {
+                    viewModel.notSaved = true
+                    return
+                }
                 showToast(.removed(assetID: asset.localIdentifier, takenAt: asset.creationDate ?? Date()), seconds: 4)
             } else {
-                outfitLog.log(assetID: asset.localIdentifier, takenAt: asset.creationDate ?? Date())
+                guard outfitLog.log(assetID: asset.localIdentifier, takenAt: asset.creationDate ?? Date()) else {
+                    viewModel.notSaved = true
+                    return
+                }
                 showToast(.logged(assetID: asset.localIdentifier), seconds: 4)
                 // Logging an outfit implies keeping the photo: swipe it right.
                 cardKeepNonce += 1
@@ -1160,7 +1177,7 @@ struct DeckView: View {
                     Text("Removed from Outfits").foregroundStyle(Color(red: 240 / 255, green: 234 / 255, blue: 251 / 255))
                     Rectangle().fill(.white.opacity(0.25)).frame(width: 1, height: 18)
                     Button {
-                        outfitLog.log(assetID: assetID, takenAt: takenAt)
+                        if !outfitLog.log(assetID: assetID, takenAt: takenAt) { viewModel.notSaved = true }
                         toastDismissTask?.cancel()
                         withAnimation { self.toast = nil }
                     } label: {

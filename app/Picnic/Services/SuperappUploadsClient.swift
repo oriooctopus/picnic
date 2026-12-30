@@ -9,6 +9,7 @@ enum SuperappUploadsClient {
         var request = URLRequest(url: Config.reconcileURL(for: "/superapp-uploads"))
         request.timeoutInterval = Config.requestTimeout
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         let (data, response) = try await URLSession.shared.data(for: request)
         try check(response)
         struct Body: Decodable { let uploads: [SuperappUpload] }
@@ -22,6 +23,7 @@ enum SuperappUploadsClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(MirrorToken.value)", forHTTPHeaderField: "Authorization")
+        ServerHeaders.apply(to: &request)
         request.httpBody = try JSONSerialization.data(withJSONObject: ["ids": ids, "action": action.rawValue])
         let (data, response) = try await URLSession.shared.data(for: request)
         try MirrorClient.requireReceipt(data, response, key: "resolved")

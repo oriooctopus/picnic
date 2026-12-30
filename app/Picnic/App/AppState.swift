@@ -9,6 +9,7 @@ import BackgroundTasks
 final class AppState: ObservableObject {
     let photoLibrary = PhotoLibraryService()
     let sortStore: SortStore
+    let journal: EventJournal
     /// Composition root of the durable job queues; see JobRuntime.
     let jobs: JobRuntime
     var mirrorQueue: MirrorQueueStore { jobs.mirrorQueue }
@@ -65,7 +66,6 @@ final class AppState: ObservableObject {
     #endif
 
     private let modelContext: ModelContext
-    private let swipeRestoreFetch: () async throws -> [String: SwipeJournal.Latest]
 
     init() {
         modelContext = ModelContext(PersistenceController.container)
@@ -95,7 +95,13 @@ final class AppState: ObservableObject {
         }
         // Same persistence story for offline-only mode: left on by one test it
         // would hide every undownloaded item from all later tests' decks.
-        if args.contains("--clear-warm-copies") { WarmThumbCache.removeAll() }
+        // A card with a warm copy counts as on the phone, so a simulated iCloud
+        // state is only real with none: an earlier UI test in the same install
+        // (BackupBannerUITests) otherwise leaves copies that hide it.
+        // Cleared here, before any --prewarm-library run in bootstrap().
+        let simulatesICloud = ThumbnailLoader.simulateUndownloaded || ThumbnailLoader.simulateICloudLowRes
+            || ThumbnailLoader.simulateICloudDownloading
+        if args.contains("--clear-warm-copies") || simulatesICloud { WarmThumbCache.removeAll() }
         if args.contains("--reset-offline-only") {
             UserDefaults.standard.removeObject(forKey: DeckViewModel.offlineOnlyDefaultsKey)
         }
@@ -153,29 +159,38 @@ final class AppState: ObservableObject {
         // LOAD-BEARING ORDERING comment at the top of init().
         #if DEBUG
         // UI tests must never hit the real server, and a reset must also
-        // forget the journal (before SortStore init, or its restore would re-add the marks).
-        if args.contains("--reset-sort-state") { SwipeJournal.deleteFiles() }
-        let journal = args.contains("--seed-library") ? SwipeJournal(upload: { _ in }) : SwipeJournal()
-        if args.contains("--seed-library") { swipeRestoreFetch = { [:] } } else { swipeRestoreFetch = SwipeJournal.fetchLatest }
+        // forget the journal (before SortStore init, or the old-file import
+        // would re-add the marks).
+        if args.contains("--reset-sort-state") {
+            EventJournal.deleteFiles()
+            LegacySources.deleteAppFiles()
+        }
+        let seeded = args.contains("--seed-library")
+        if args.contains("--seed-backup-mix") { BackupMixSeed.writeUnreadableHistory() }
+        let journal = seeded
+            ? EventJournal(send: EventJournal.fakeSend(offline: args.contains("--offline-events")))
+            : EventJournal()
+        sortStore = SortStore(context: modelContext, journal: journal, legacy: seeded ? .none : .app)
         #else
-        let journal = SwipeJournal()
-        swipeRestoreFetch = SwipeJournal.fetchLatest
+        let journal = EventJournal()
+        sortStore = SortStore(context: modelContext, journal: journal, legacy: .app)
         #endif
-        sortStore = SortStore(context: modelContext, journal: journal)
+        self.journal = journal
         #if DEBUG
+        BackupMixSeed.apply(args.contains("--seed-backup-mix"), journal: journal, context: modelContext)
         // UI-test mode (every UI test launches with --seed-library) must never
         // reach the real Outfits server: inject an uploader (and un-log) that just succeeds.
         // Same for trim replacements (POST /replace would reach the real mirror).
         if args.contains("--seed-library") {
             jobs = JobRuntime(
                 context: modelContext, pathSource: NetworkPathWatcher(), outfitUpload: { _ in }, outfitRemove: { _ in },
-                trimReplace: TrimReplaceStore(upload: { _, _ in }), swipeJournal: journal
+                trimReplace: TrimReplaceStore(upload: { _, _ in }), eventJournal: journal
             )
         } else {
-            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
+            jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), eventJournal: journal)
         }
         #else
-        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), swipeJournal: journal)
+        jobs = JobRuntime(context: modelContext, pathSource: NetworkPathWatcher(), eventJournal: journal)
         #endif
         offlineDownloader = OfflineDownloader()
         offlineDownloadBackground = OfflineDownloadBackground(downloader: offlineDownloader)
@@ -199,15 +214,19 @@ final class AppState: ObservableObject {
     func bootstrap() async {
         HangRecorder.shared.mark("bootstrap.start")
         defer { HangRecorder.shared.mark("bootstrap.end") }
-        // Empty store AND no local journal: rebuild from the server's log. Off the launch path (a
-        // fetch timeout must not delay the UI); SortStore republishes when it lands.
-        Task { [sortStore, swipeRestoreFetch] in await sortStore.restoreFromServerIfEmpty(fetch: swipeRestoreFetch) }
         // The job-side sequence (listen for network, settle armed jobs, first
         // drain, or just allow foreground drains without photo access) lives in
         // JobRuntime.bootstrap, which is tested; only the library work is here.
         await jobs.bootstrap(
-            requestAuthorization: { [photoLibrary] in
+            requestAuthorization: { [photoLibrary, sortStore] in
                 await photoLibrary.requestAuthorization()
+                // Merge what the server holds, once per launch, after the access
+                // prompt: matching another phone's choices reads the library. Off
+                // the launch path (a fetch timeout must not delay the UI).
+                // UI tests skip it: their fake has nothing to give back.
+                if !ProcessInfo.processInfo.arguments.contains("--seed-library") {
+                    Task { await sortStore.restoreFromServer() }
+                }
                 return photoLibrary.authorizationStatus
             },
             settleLibrary: { [self] in await settleLibrary() }
@@ -363,3 +382,39 @@ final class AppState: ObservableObject {
         finish(ranToEnd && remoteRanToEnd)
     }
 }
+
+#if DEBUG
+/// `--seed-backup-mix` (screenshots): one row of each kind waiting, one
+/// problem in the list, and a failed job so two banners stack.
+@MainActor
+enum BackupMixSeed {
+    static func writeUnreadableHistory() {
+        do { try Data("junk\n".utf8).write(to: EventJournal.defaultURL) } catch { fatalError("seed: \(error)") }
+    }
+
+    static func apply(_ seed: Bool, journal: EventJournal, context: ModelContext) {
+        do {
+            for job in try context.fetch(FetchDescriptor<ReconcileConfirmJob>())
+            where job.googleIds == ["seed-backup-mix"] {
+                context.delete(job)
+            }
+            if seed {
+                context.insert(ReconcileConfirmJob(id: UUID(), month: "2024-12", googleIds: ["seed-backup-mix"],
+                                                   phoneIndexes: [], phoneAssetIDs: [], status: "failed"))
+                var drafts: [JournalDraft] = [
+                    .swipe(itemId: "seed-a", monthKey: "2024-12", state: "kept"),
+                    .swipe(itemId: "seed-b", monthKey: "2024-11", state: "markedForDelete"),
+                    .albumDecision(albumId: RemoteAlbumService.oliverAlbumId, mediaKey: "m1", decision: "skip"),
+                    .albumTrim(albumId: RemoteAlbumService.oliverAlbumId, mediaKey: "m1", startSec: 0, endSec: 2),
+                    .group("seed-group", resolved: true),
+                ]
+                for i in drafts.indices { drafts[i].at = EventJournal.isoString(Date().addingTimeInterval(-60)) }
+                try journal.append(drafts)
+            }
+            try context.save()
+        } catch {
+            fatalError("seed: \(error)")
+        }
+    }
+}
+#endif
