@@ -1,7 +1,8 @@
 // Acceptance tests for the durable event log (~/.claude/rules/durable-data.md). Each one names the loss it guards against.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, renameSync, rmdirSync, statSync, appendFileSync, readdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +16,7 @@ process.env.PICNIC_ALBUMS_DIR = join(dir, 'albums');
 process.env.PICNIC_SWIPES_PATH = join(dir, 'swipes.jsonl');
 process.env.PICNIC_EVENTS_PATH = join(dir, 'events.jsonl');
 const { createApp } = await import('../queue-server.mjs');
+const { AlbumStore } = await import('../lib/album.mjs');
 
 let server, base;
 async function start() {
@@ -108,7 +110,7 @@ test('album swipes: applied, newest wins whatever the arrival order, undo is a n
 test('a crash after the raw write and before the album file is repaired on the next start', async () => {
   await stop();
   const e = ev('F', 1, { kind: 'albumDecision', albumId: 'alb', mediaKey: 'p3', decision: 'keep', at: new Date(1.9e12).toISOString() });
-  writeFileSync(process.env.PICNIC_EVENTS_PATH, JSON.stringify({ ...e, receivedAt: e.at }) + '\n', { flag: 'a' });
+  writeFileSync(process.env.PICNIC_EVENTS_PATH, JSON.stringify({ ...e, receivedAt: new Date().toISOString() }) + '\n', { flag: 'a' });
   await start();
   assert.equal(await decision('p3'), 'keep');
 });
@@ -272,4 +274,178 @@ test('an old build opening an album writes one contact line, not one per request
   for (let i = 0; i < 50; i++) await call('GET', '/album/alb', undefined, { 'User-Agent': userAgent });
   assert.equal(lines() - before, 1);
   assert.equal((await call('GET', '/events/status')).body.oldBuilds.find((o) => o.userAgent === userAgent).requests, 50);
+});
+
+const EVENTS = process.env.PICNIC_EVENTS_PATH;
+const addItems = async (albumId, ...keys) => assert.equal((await call('POST', `/album/${albumId}/items`, { items: keys.map((k) => [k, [`http://x/${k}`, 1, 1], 1]) })).status, 200);
+const listed = async (albumId, field = 'decision') => Object.fromEntries((await call('GET', `/album/${albumId}`)).body.items.map((i) => [i.mediaKey, i[field]]));
+const restored = async () => (await call('GET', '/events/restore')).body;
+const albumTrim = (id, seq, albumId, mediaKey, startSec, endSec) => ev(id, seq, { kind: 'albumTrim', albumId, mediaKey, startSec, endSec });
+const makeVideos = (albumId, ...keys) => new AlbumStore(process.env.PICNIC_ALBUMS_DIR, albumId).mergeKinds(Object.fromEntries(keys.map((k) => [k, 'video'])));
+const nowAt = (ms = 0) => ({ at: new Date(Date.now() + ms).toISOString() });
+const pause = () => new Promise((r) => setTimeout(r, 5));
+
+test('a server clock stepping back cannot reorder choices, within an install or between two', async () => {
+  await addItems('step', 'one', 'two');
+  const Real = Date;
+  let offset = 0;
+  globalThis.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + offset); } static now() { return Real.now() + offset; } };
+  const at = (ms = 0) => ({ at: new Real(Real.now() + ms).toISOString() }); // the phones' clocks never step
+  try {
+    await send('SA', [albumDecision('SA', 1, 'step', 'one', 'keep', at()), albumDecision('SA', 2, 'step', 'two', 'keep', at()), ev('SA', 3, { itemId: 'stepped', ...at() })]);
+    offset = -30_000;
+    await send('SA', [albumDecision('SA', 4, 'step', 'one', 'skip', at()), ev('SA', 5, { itemId: 'stepped', state: 'markedForDelete', ...at() })]);
+    assert.deepEqual(await listed('step'), { one: 'skip', two: 'keep' });
+    assert.equal((await restored()).items.stepped.state, 'markedForDelete');
+    await restart(); // the highest receivedAt must survive the restart
+    await pause();
+    await send('SB', [albumDecision('SB', 1, 'step', 'two', 'skip', at())]);
+    assert.deepEqual(await listed('step'), { one: 'skip', two: 'skip' });
+    assert.equal((await restored()).albums.step.decisions.two.decision, 'skip');
+  } finally {
+    globalThis.Date = Real;
+  }
+});
+
+test('one install delivered in reverse by a phone running 10 minutes ahead: the higher seq holds', async () => {
+  await addItems('rev', 'k');
+  const t = 600_000;
+  await send('RV', [albumDecision('RV', 2, 'rev', 'k', 'skip', nowAt(t + 1000)), ev('RV', 4, { itemId: 'reversed', state: 'markedForDelete', ...nowAt(t + 1000) })]);
+  await pause();
+  await send('RV', [albumDecision('RV', 1, 'rev', 'k', 'keep', nowAt(t)), ev('RV', 3, { itemId: 'reversed', ...nowAt(t) })]);
+  assert.deepEqual(await listed('rev'), { k: 'skip' });
+  const r = await restored();
+  assert.deepEqual([r.albums.rev.decisions.k.decision, r.items.reversed.state], ['skip', 'markedForDelete']);
+});
+
+test('older swipes and group marks that arrive after newer ones do not win the restore', async () => {
+  const group = (id, seq, resolved) => ev(id, seq, { kind: 'group', groupKey: 'late-group', resolved });
+  await send('O', [ev('O', 5, { itemId: 'late-item', state: 'markedForDelete' }), group('O', 6, true)]);
+  await send('O', [ev('O', 3, { itemId: 'late-item' }), group('O', 4, false)]);
+  await send('O2', [ev('O2', 1, { itemId: 'late-item' }), group('O2', 2, false)]); // another install, older stamps
+  const r = await restored();
+  assert.deepEqual([r.items['late-item'].state, r.groups['late-group'].resolved], ['markedForDelete', true]);
+});
+
+test('trims over POST /events are applied, newest wins, are restored and repaired on start', async () => {
+  await addItems('trims', 'v', 'w');
+  makeVideos('trims', 'v', 'w');
+  await send('TR', [albumTrim('TR', 2, 'trims', 'v', 2, 9), albumTrim('TR', 1, 'trims', 'v', 1, 4)]);
+  assert.deepEqual((await listed('trims', 'trim')).v, { startSec: 2, endSec: 9 });
+  assert.equal((await call('POST', '/album/trims/trim/w', { startSec: 0, endSec: 3 })).status, 200);
+  assert.deepEqual(onDisk().filter((e) => e.installId === 'legacy' && e.albumId === 'trims').map((e) => [e.kind, e.mediaKey, e.startSec, e.endSec]), [['albumTrim', 'w', 0, 3]]);
+  const t = (await restored()).albums.trims.trims;
+  assert.deepEqual([t.v.startSec, t.v.endSec, t.w.startSec, t.w.endSec], [2, 9, 0, 3]);
+  const file = join(dir, 'albums', 'trims', 'trims.json');
+  rmSync(file); // as after a crash between the log and the projection
+  await restart();
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { v: { startSec: 2, endSec: 9 }, w: { startSec: 0, endSec: 3 } });
+});
+
+test('a trim waiting for its item to become a video is applied at the next check-in', async () => {
+  await addItems('wait', 'v');
+  const r = await send('WT', [albumTrim('WT', 1, 'wait', 'v', 1, 2)]);
+  assert.deepEqual(r.body.problems.map((p) => p.eventId), ['WT-1']);
+  const t = (await restored()).albums.wait.trims.v; // held but not applied yet, and still restored
+  assert.deepEqual([t.startSec, t.endSec], [1, 2]);
+  makeVideos('wait', 'v'); // album-fetch does this from its own process
+  assert.equal((await call('POST', '/events', { install: install('WT2', 0), events: [] })).status, 200);
+  assert.deepEqual((await listed('wait', 'trim')).v, { startSec: 1, endSec: 2 });
+});
+
+test('the count of what is missing covers a leading gap and check-ins, and never goes down', async () => {
+  let r = await send('GP', [ev('GP', 4), ev('GP', 5)]);
+  assert.deepEqual([r.body.install.missing, r.body.install.missingCount], [[[1, 3]], 3]);
+  const checkIn = (n) => call('POST', '/events', { install: install('GP2', n), events: [] });
+  assert.deepEqual((await checkIn(9)).body.install.missing, [[1, 9]]);
+  await restart();
+  const status = Object.fromEntries((await call('GET', '/events/status')).body.installs.map((i) => [i.installId, i.missing]));
+  assert.deepEqual([status.GP, status.GP2], [[[1, 3]], [[1, 9]]]);
+  r = await checkIn(3);
+  assert.deepEqual([r.body.install.highestSeq, r.body.install.missingCount], [9, 9]);
+});
+
+test('a torn final line is set aside at start and the re-sent event is stored; a corrupt middle line is loud', async () => {
+  await stop();
+  const fragment = '{"eventId":"TN-1","installId":"TN","seq":1,"kind":"sw';
+  appendFileSync(EVENTS, fragment);
+  await start();
+  const sidecars = readdirSync(dir).filter((n) => n.startsWith('events.jsonl.torn-'));
+  assert.deepEqual(sidecars.map((n) => readFileSync(join(dir, n), 'utf8')), [fragment]);
+  assert.deepEqual((await send('TN', [ev('TN', 1)])).body.held, ['TN-1']);
+  assert.equal(onDisk().filter((e) => e.eventId === 'TN-1').length, 1);
+  await stop();
+  const good = readFileSync(EVENTS, 'utf8');
+  writeFileSync(EVENTS, `${good}{"eventId":"bro\n${JSON.stringify(ev('TN', 2))}\n`);
+  await assert.rejects(start(), /is corrupt/);
+  writeFileSync(EVENTS, good);
+  await start();
+});
+
+test('a write cut short is a 500, holds nothing and leaves the file as it was', async () => {
+  const sub = mkdtempSync(join(dir, 'short-'));
+  const env = { ...process.env, PICNIC_EVENTS_PATH: join(sub, 'events.jsonl'), PICNIC_ALBUMS_DIR: join(sub, 'albums') };
+  const script = `const { createApp } = await import(${JSON.stringify(new URL('../queue-server.mjs', import.meta.url).href)});
+    const s = createApp(); s.listen(0, '127.0.0.1', () => console.log('port=' + s.address().port));`;
+  const children = [];
+  const launch = (limit) => new Promise((resolve, reject) => {
+    const child = spawn('bash', ['-c', `trap '' XFSZ; ${limit} exec "$0" --input-type=module -e "$1"`, process.execPath, script], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    children.push(child);
+    child.on('exit', (code) => reject(new Error(`server exited ${code}`)));
+    child.stdout.on('data', (d) => { const port = /port=(\d+)/.exec(d)?.[1]; if (port) resolve(`http://127.0.0.1:${port}`); });
+  });
+  const post = async (url, events) => {
+    const r = await fetch(`${url}/events`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ install: install('SW', 401), events }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const size = () => statSync(env.PICNIC_EVENTS_PATH).size;
+  try {
+    let url = await launch('ulimit -f 16;'); // 16 KiB
+    assert.equal((await post(url, [ev('SW', 1)])).status, 200);
+    const before = size();
+    const big = Array.from({ length: 400 }, (_, i) => ev('SW', 2 + i, { note: 'x'.repeat(100) }));
+    const cut = await post(url, big);
+    assert.equal(cut.status, 500);
+    assert.equal(cut.body.held, undefined);
+    assert.equal(size(), before);
+    assert.deepEqual((await post(url, [big[0]])).body.held, ['SW-2']);
+    children[0].kill();
+    url = await launch('');
+    assert.equal((await post(url, [])).body.install.held, 2);
+  } finally {
+    for (const c of children) c.kill();
+  }
+});
+
+test('elements that are not objects are kept raw, listed, and block nothing', async () => {
+  const n = onDisk().length;
+  const r = await send('NO', [null, 7, 'loose', ev('NO', 1)], 1);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.held, ['NO-1']);
+  assert.deepEqual(r.body.problems.map((p) => p.index), [0, 1, 2]);
+  assert.deepEqual(onDisk().slice(n).map((e) => ('raw' in e ? e.raw : e.eventId)), [null, 7, 'loose', 'NO-1']);
+});
+
+test('a new build is not listed as old, and its waiting count shows', async () => {
+  const userAgent = 'Picnic/200 CFNetwork/1 Darwin/1';
+  const headers = { 'User-Agent': userAgent, 'X-Picnic-Install': 'NB', 'X-Picnic-Build': '200' };
+  await call('GET', '/album/alb', undefined, headers);
+  await call('POST', '/events', { install: install('NB', 4, 4), events: [] }, headers);
+  const s = (await call('GET', '/events/status')).body;
+  assert.equal(s.oldBuilds.some((o) => o.userAgent === userAgent), false);
+  assert.equal(s.installs.find((i) => i.installId === 'NB').waiting, 4);
+});
+
+test('500 album decisions on a 3000-item album are applied in under a second', async () => {
+  const keys = Array.from({ length: 3000 }, (_, i) => `m${i}`);
+  await addItems('big', ...keys);
+  const batch = Array.from({ length: 500 }, (_, i) => albumDecision('BG', i + 1, 'big', `m${i}`, i % 2 ? 'keep' : 'skip'));
+  const t = Date.now();
+  const r = await send('BG', batch);
+  const first = Date.now() - t;
+  await send('BG', batch);
+  const again = Date.now() - t - first;
+  console.log(`# 500 decisions: ${first} ms, repeat ${again} ms`);
+  assert.deepEqual([r.body.held.length, r.body.problems.length], [500, 0]);
+  assert.ok(first < 1000 && again < 1000, `${first} ms, repeat ${again} ms`);
 });

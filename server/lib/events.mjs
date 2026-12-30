@@ -3,8 +3,10 @@
  * phone sends is appended to events.jsonl exactly as received and fsynced BEFORE
  * it is validated, applied or acknowledged. The file is never rewritten; the
  * album decisions.json / trims.json files are projections of it.
- * "Latest" means greatest (min(at, receivedAt), seq): a phone whose clock runs
- * ahead cannot outrank a choice received later. The stored `at` is left as sent.
+ * Who wins (see `winner`): within one install the highest seq; between installs
+ * each one's winner by min(at, receivedAt), so a phone whose clock runs ahead
+ * cannot outrank a choice received later. receivedAt never goes backwards. The
+ * stored `at` is left as sent.
  * contacts.jsonl beside it records who has been in touch.
  */
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
@@ -98,7 +100,37 @@ function envelopeProblem(e) {
 const isAlbumEvent = (e) => e.kind === 'albumDecision' || e.kind === 'albumTrim';
 /** When a record counts from. Old swipe rows may carry no receivedAt, and then `at` is all there is. */
 const effectiveAt = (r) => (r.receivedAt === undefined ? Date.parse(r.at) : Math.min(Date.parse(r.at), Date.parse(r.receivedAt)));
-const order = (a, b) => effectiveAt(a) - effectiveAt(b) || (isSeq(a.seq) ? a.seq : 0) - (isSeq(b.seq) ? b.seq : 0);
+const seqOf = (r) => (isSeq(r.seq) ? r.seq : 0);
+
+/**
+ * The record that holds, from one key's records in arrival order. Within one
+ * install: highest seq, then effective time. "legacy" events and old swipe rows:
+ * arrival order. Between installs: effective time, a tie going to the later arrival.
+ */
+function winner(records) {
+  const own = new Map(); // installId -> that install's holding record
+  for (const r of records) {
+    const id = isText(r.installId) ? r.installId : LEGACY_INSTALL;
+    const cur = own.get(id);
+    if (!cur || id === LEGACY_INSTALL || (seqOf(r) - seqOf(cur) || effectiveAt(r) - effectiveAt(cur)) >= 0) own.set(id, r);
+  }
+  const holding = new Set(own.values());
+  let best;
+  for (const r of records) {
+    if (holding.has(r) && (!best || effectiveAt(r) >= effectiveAt(best))) best = r;
+  }
+  return best;
+}
+
+/** The winner among the records the store accepts. */
+function acceptedWinner(records, refusal) {
+  let rest = records;
+  for (;;) {
+    const e = winner(rest);
+    if (!e || !refusal(e)) return e;
+    rest = rest.filter((r) => r !== e);
+  }
+}
 
 export class EventLog {
   constructor({ path, albumsRoot }) {
@@ -110,12 +142,16 @@ export class EventLog {
     this.albums = new Map(); // albumId -> Map("kind mediaKey" -> events in arrival order)
     this.contacts = new Map(); // installId -> latest contact, plus highestSeq over all of them
     this.oldBuilds = new Map(); // userAgent -> {userAgent, lastContactAt, requests}
+    this.waiting = new Map(); // albumId -> Set of keys whose winner the store refuses for now
+    this.lastReceivedMs = 0;
     for (const r of loadJsonl(path)) this.#index(r);
     for (const c of loadJsonl(this.contactsPath)) this.#indexContact(c);
-    for (const albumId of this.albums.keys()) this.projectAlbum(albumId);
+    const refusal = this.#checker();
+    for (const albumId of this.albums.keys()) this.projectAlbum(albumId, undefined, refusal);
   }
 
   #index(record) {
+    if (isText(record?.receivedAt)) this.lastReceivedMs = Math.max(this.lastReceivedMs, Date.parse(record.receivedAt));
     const id = usableId(record);
     if (!id || this.byId.has(id)) return;
     this.byId.set(id, record);
@@ -135,8 +171,7 @@ export class EventLog {
   }
 
   /** Raw first: every element goes to disk as received; only a repeated eventId is skipped. */
-  append(elements) {
-    const receivedAt = new Date().toISOString();
+  append(elements, receivedAt = this.#now()) {
     const fresh = [];
     const seen = new Set();
     for (const el of elements) {
@@ -152,48 +187,81 @@ export class EventLog {
     for (const r of fresh) this.#index(r);
   }
 
+  /** Now, but never earlier than a receivedAt already written (the server clock can step back). */
+  #now() {
+    return new Date(Math.max(Date.now(), this.lastReceivedMs)).toISOString();
+  }
+
   /** An accepted-or-refused request on an old album route. */
   appendLegacy(kind, albumId, mediaKey, body) {
-    this.append([{ ...body, eventId: `legacy-${randomUUID()}`, installId: LEGACY_INSTALL, at: new Date().toISOString(), kind, albumId, mediaKey }]);
+    const at = this.#now(); // stamped here, so it must not run backwards either
+    this.append([{ ...body, eventId: `legacy-${randomUUID()}`, installId: LEGACY_INSTALL, at, kind, albumId, mediaKey }], at);
   }
 
-  /** Why AlbumStore will not take this album event right now, or null. */
-  #refusal(e) {
+  /**
+   * Returns refusal(event): why AlbumStore will not take it right now, or null.
+   * One checker reads each album's items.json and probes each video once.
+   */
+  #checker() {
     const root = this.albumsRoot();
-    // Checked first: constructing an AlbumStore would create directories for a made-up album.
-    if (!existsSync(join(root, e.albumId, 'items.json'))) return `unknown album: ${e.albumId}`;
-    const store = new AlbumStore(root, e.albumId);
-    let durationSec;
-    if (e.kind === 'albumTrim' && store.hasVideo(e.mediaKey)) {
-      try { durationSec = probeDurationSecSync(store.videoPath(e.mediaKey)); } catch (err) { return `cannot probe video: ${err.message}`; }
-    }
-    try {
-      if (e.kind === 'albumDecision') store.checkDecision(e.mediaKey, e.decision);
-      else store.checkTrim(e.mediaKey, e.startSec, e.endSec, durationSec);
-    } catch (err) {
-      if (err.code || err instanceof SyntaxError) throw err; // a broken store is a 500, not a refusal
-      return err.message;
-    }
-    return null;
+    const albums = new Map();
+    const durations = new Map();
+    const open = (albumId) => {
+      let a = albums.get(albumId);
+      if (!a) {
+        const store = new AlbumStore(root, albumId);
+        albums.set(albumId, (a = { store, byKey: store.itemsByKey() }));
+      }
+      return a;
+    };
+    const refusal = (e) => {
+      // Checked first: constructing an AlbumStore would create directories for a made-up album.
+      if (!albums.has(e.albumId) && !existsSync(join(root, e.albumId, 'items.json'))) return `unknown album: ${e.albumId}`;
+      const { store, byKey } = open(e.albumId);
+      let durationSec;
+      if (e.kind === 'albumTrim' && store.hasVideo(e.mediaKey)) {
+        const path = store.videoPath(e.mediaKey);
+        try {
+          if (!durations.has(path)) durations.set(path, probeDurationSecSync(path));
+        } catch (err) { return `cannot probe video: ${err.message}`; }
+        durationSec = durations.get(path);
+      }
+      try {
+        if (e.kind === 'albumDecision') store.checkDecision(e.mediaKey, e.decision, byKey);
+        else store.checkTrim(e.mediaKey, e.startSec, e.endSec, durationSec, byKey);
+      } catch (err) {
+        if (err.code || err instanceof SyntaxError) throw err; // a broken store is a 500, not a refusal
+        return err.message;
+      }
+      return null;
+    };
+    refusal.store = (albumId) => open(albumId).store;
+    return refusal;
   }
 
-  /** Writes the winner for one key: the latest event (see `order`) that the store accepts. */
+  /** Writes, for each key of one album, the winner among the events the store accepts. */
+  projectAlbum(albumId, keys = this.albums.get(albumId)?.keys() ?? [], refusal = this.#checker()) {
+    const decisions = {};
+    const trims = {};
+    let waiting = this.waiting.get(albumId);
+    for (const key of keys) {
+      const records = this.albums.get(albumId)?.get(key);
+      if (!records) continue;
+      const e = acceptedWinner(records, refusal);
+      if (e !== winner(records)) {
+        if (!waiting) this.waiting.set(albumId, (waiting = new Set()));
+        waiting.add(key);
+      } else waiting?.delete(key);
+      if (!e) continue;
+      if (e.kind === 'albumDecision') decisions[e.mediaKey] = e.decision;
+      else trims[e.mediaKey] = { startSec: e.startSec, endSec: e.endSec };
+    }
+    if (waiting && !waiting.size) this.waiting.delete(albumId);
+    if (Object.keys(decisions).length || Object.keys(trims).length) refusal.store(albumId).applyChoices(decisions, trims);
+  }
+
   project(albumId, mediaKey, kind) {
-    const events = this.albums.get(albumId)?.get(`${kind} ${mediaKey}`);
-    if (!events) return;
-    const e = [...events].sort(order).findLast((ev) => !this.#refusal(ev));
-    if (!e) return;
-    const store = new AlbumStore(this.albumsRoot(), albumId);
-    if (kind === 'albumDecision') {
-      if ((store.loadDecisions()[mediaKey] ?? null) !== e.decision) store.setDecision(mediaKey, e.decision);
-    } else {
-      const cur = store.loadTrims()[mediaKey];
-      if (cur?.startSec !== e.startSec || cur?.endSec !== e.endSec) store.setTrim(mediaKey, e.startSec, e.endSec);
-    }
-  }
-
-  projectAlbum(albumId) {
-    for (const [e] of this.albums.get(albumId)?.values() ?? []) this.project(albumId, e.mediaKey, e.kind);
+    this.projectAlbum(albumId, [`${kind} ${mediaKey}`]);
   }
 
   /** POST /events: raw write, then contact, projection and the receipt. */
@@ -209,11 +277,15 @@ export class EventLog {
       held.add(id);
       return this.byId.get(id);
     });
-    const keys = new Map();
+    // This request's keys, plus every key still waiting for its item (album-fetch marks videos from its own process).
+    const touched = new Map([...this.waiting].map(([albumId, keys]) => [albumId, new Set(keys)]));
     for (const e of stored) {
-      if (usableId(e) && isAlbumEvent(e) && !payloadProblem(e)) keys.set(`${e.albumId} ${e.kind} ${e.mediaKey}`, e);
+      if (!usableId(e) || !isAlbumEvent(e) || payloadProblem(e)) continue;
+      if (!touched.has(e.albumId)) touched.set(e.albumId, new Set());
+      touched.get(e.albumId).add(`${e.kind} ${e.mediaKey}`);
     }
-    for (const e of keys.values()) this.project(e.albumId, e.mediaKey, e.kind);
+    const refusal = this.#checker();
+    for (const [albumId, keys] of touched) this.projectAlbum(albumId, keys, refusal);
 
     const problems = stored.flatMap((e, index) => {
       const eventId = usableId(e);
@@ -221,7 +293,7 @@ export class EventLog {
       const owner = this.installs.get(e.installId)?.seqOwner.get(e.seq);
       const reason = payloadProblem(e) ?? envelopeProblem(e)
         ?? (owner && owner !== eventId ? `seq ${e.seq} is also used by ${owner}` : null)
-        ?? (isAlbumEvent(e) ? this.#refusal(e) : null);
+        ?? (isAlbumEvent(e) ? refusal(e) : null);
       return reason ? [{ eventId, index, reason }] : [];
     });
     const { held: count, highestSeq: highest, missing, missingCount } = this.#summary(installId);
@@ -291,14 +363,28 @@ export class EventLog {
     }
 
     const events = [...this.byId.values()].filter((e) => !payloadProblem(e));
-    for (const e of [...oldSwipes, ...events.filter((ev) => ev.kind === 'swipe')].sort(order)) items.set(e.itemId, { state: e.state, monthKey: e.monthKey, at: e.at });
-    for (const e of events.filter((ev) => ev.kind === 'group').sort(order)) groups.set(e.groupKey, { resolved: e.resolved, at: e.at });
+    const byKey = (records, key) => {
+      const out = new Map();
+      for (const r of records) {
+        if (!out.has(r[key])) out.set(r[key], []);
+        out.get(r[key]).push(r);
+      }
+      return out;
+    };
+    for (const [itemId, records] of byKey([...oldSwipes, ...events.filter((ev) => ev.kind === 'swipe')], 'itemId')) {
+      const e = winner(records);
+      items.set(itemId, { state: e.state, monthKey: e.monthKey, at: e.at });
+    }
+    for (const [groupKey, records] of byKey(events.filter((ev) => ev.kind === 'group'), 'groupKey')) {
+      const e = winner(records);
+      groups.set(groupKey, { resolved: e.resolved, at: e.at });
+    }
 
+    const refusal = this.#checker();
     for (const [albumId, keys] of this.albums) {
       for (const list of keys.values()) {
-        const sorted = [...list].sort(order);
         // What the store would show; an event waiting for its item is still the person's latest word.
-        const e = sorted.findLast((ev) => !this.#refusal(ev)) ?? sorted.at(-1);
+        const e = acceptedWinner(list, refusal) ?? winner(list);
         if (e.kind === 'albumDecision') album(albumId).decisions.set(e.mediaKey, { decision: e.decision, at: e.at });
         else album(albumId).trims.set(e.mediaKey, { startSec: e.startSec, endSec: e.endSec, at: e.at });
       }
