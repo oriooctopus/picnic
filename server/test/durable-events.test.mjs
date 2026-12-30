@@ -33,7 +33,7 @@ const call = async (method, path, body, headers = {}) => {
   return { status: r.status, body: text ? JSON.parse(text) : null };
 };
 const install = (id, highestSeq, waiting = 0) => ({ installId: id, build: '100', highestSeq, waiting });
-const ev = (id, seq, extra = {}) => ({ eventId: `${id}-${seq}`, installId: id, seq, build: '100', at: new Date(1.8e12 + seq * 1000).toISOString(), kind: 'swipe', itemId: `item-${id}-${seq}`, monthKey: '2026-12', state: 'kept', ...extra });
+const ev = (id, seq, extra = {}) => ({ eventId: `${id}-${seq}`, installId: id, seq, build: '100', at: new Date(1.7e12 + seq * 1000).toISOString(), kind: 'swipe', itemId: `item-${id}-${seq}`, monthKey: '2026-12', state: 'kept', ...extra });
 const send = (id, events, highestSeq = Math.max(0, ...events.map((e) => e?.seq ?? 0))) => call('POST', '/events', { install: install(id, highestSeq, events.length), events });
 const onDisk = () => (existsSync(process.env.PICNIC_EVENTS_PATH) ? readFileSync(process.env.PICNIC_EVENTS_PATH, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const decision = async (key) => (await call('GET', '/album/alb')).body.items.find((i) => i.mediaKey === key).decision;
@@ -132,14 +132,14 @@ test('status names each install and flags a build too old to report, across a re
 
 test('restore: an empty phone gets back every item, group and album decision', async () => {
   await send('G', [ev('G', 1), ev('G', 2, { itemId: 'item-G-1', state: 'markedForDelete' }), ev('G', 3, { kind: 'group', groupKey: 'g1', resolved: true })]);
-  await call('POST', '/swipes', { events: [{ eventId: 'old-1', itemId: 'old-item', monthKey: '2026-11', state: 'kept', at: new Date(1.8e12).toISOString() }] });
+  await call('POST', '/swipes', { events: [{ eventId: 'old-1', itemId: 'old-item', monthKey: '2026-11', state: 'kept', at: new Date(1.7e12).toISOString() }] });
   const r = (await call('GET', '/events/restore')).body;
   assert.equal(r.items['item-G-1'].state, 'markedForDelete'); assert.equal(r.items['old-item'].state, 'kept');
   assert.equal(r.groups.g1.resolved, true); assert.equal(r.albums.alb.decisions.p3.decision, 'keep');
 });
 
 test('a swipe already sent by an old build is still counted when the new build re-sends it with a number', async () => {
-  await call('POST', '/swipes', { events: [{ eventId: 'H-1', itemId: 'h', monthKey: '2026-11', state: 'kept', at: new Date(1.8e12).toISOString() }] });
+  await call('POST', '/swipes', { events: [{ eventId: 'H-1', itemId: 'h', monthKey: '2026-11', state: 'kept', at: new Date(1.7e12).toISOString() }] });
   const r = await send('H', [ev('H', 1, { itemId: 'h' })]);
   assert.deepEqual(r.body.held, ['H-1']); assert.equal(r.body.install.held, 1); assert.equal(r.body.install.missingCount, 0);
 });
@@ -224,4 +224,52 @@ test('an old-route request refused with 400 is still kept raw', async () => {
   assert.equal(bad.status, 400);
   const added = onDisk().slice(n);
   assert.deepEqual(added.map((e) => [e.kind, e.decision ?? e.endSec ?? e.rawText]), [['albumDecision', 'maybe'], ['albumTrim', 1], ['albumDecision', '{"mediaKey":"p1"']]);
+});
+
+test('a phone clock running ahead never beats a choice received later', async () => {
+  await call('POST', '/album/skew/items', { items: [item('x'), item('y'), item('z')] });
+  const ahead = new Date(Date.now() + 86_400_000);
+  const future = (ms = 0) => ({ at: new Date(ahead.getTime() + ms).toISOString() });
+  const pause = () => new Promise((r) => setTimeout(r, 5)); // so "later" is a later millisecond
+  // One install, one batch, all ahead: seq decides, not the stamps or the array order.
+  await send('Q', [
+    albumDecision('Q', 3, 'skew', 'z', 'skip', future(0)),
+    albumDecision('Q', 2, 'skew', 'z', 'keep', future(5000)),
+    albumDecision('Q', 7, 'skew', 'x', 'skip', future()),
+    albumDecision('Q', 8, 'skew', 'y', 'skip', future()),
+    ev('Q', 9, { itemId: 'skewed', state: 'markedForDelete', ...future() }),
+    ev('Q', 10, { kind: 'group', groupKey: 'skewed', resolved: false, ...future() }),
+  ]);
+  await call('POST', '/swipes', { events: [{ eventId: 'skew-old', itemId: 'skewed-old', monthKey: '2026-12', state: 'markedForDelete', ...future() }] });
+  await pause();
+  const now = () => ({ at: new Date().toISOString() });
+  await send('R', [
+    albumDecision('R', 1, 'skew', 'x', 'keep', now()),
+    ev('R', 2, { itemId: 'skewed', ...now() }),
+    ev('R', 3, { itemId: 'skewed-old', ...now() }),
+    ev('R', 4, { kind: 'group', groupKey: 'skewed', resolved: true, ...now() }),
+  ]);
+  await call('POST', '/album/skew/decision', { mediaKey: 'y', decision: 'keep' });
+
+  const check = async (when) => {
+    const listed = Object.fromEntries((await call('GET', '/album/skew')).body.items.map((i) => [i.mediaKey, i.decision]));
+    assert.deepEqual(listed, { x: 'keep', y: 'keep', z: 'skip' }, `listing ${when}`);
+    const r = (await call('GET', '/events/restore')).body;
+    assert.deepEqual(Object.fromEntries(Object.entries(r.albums.skew.decisions).map(([k, v]) => [k, v.decision])), { x: 'keep', y: 'keep', z: 'skip' }, `restore ${when}`);
+    assert.deepEqual([r.items.skewed.state, r.items['skewed-old'].state, r.groups.skewed.resolved], ['kept', 'kept', true], `restore items and groups ${when}`);
+    assert.equal(r.albums.skew.decisions.z.at, future(0).at, 'the stored stamp is left as sent');
+  };
+  await check('live');
+  await restart();
+  await check('after a restart');
+});
+
+test('an old build opening an album writes one contact line, not one per request', async () => {
+  const contacts = join(dir, 'contacts.jsonl');
+  const lines = () => readFileSync(contacts, 'utf8').split('\n').filter(Boolean).length;
+  const before = lines();
+  const userAgent = 'Picnic/50 CFNetwork/1 Darwin/1';
+  for (let i = 0; i < 50; i++) await call('GET', '/album/alb', undefined, { 'User-Agent': userAgent });
+  assert.equal(lines() - before, 1);
+  assert.equal((await call('GET', '/events/status')).body.oldBuilds.find((o) => o.userAgent === userAgent).requests, 50);
 });

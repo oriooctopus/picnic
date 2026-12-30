@@ -3,6 +3,8 @@
  * phone sends is appended to events.jsonl exactly as received and fsynced BEFORE
  * it is validated, applied or acknowledged. The file is never rewritten; the
  * album decisions.json / trims.json files are projections of it.
+ * "Latest" means greatest (min(at, receivedAt), seq): a phone whose clock runs
+ * ahead cannot outrank a choice received later. The stored `at` is left as sent.
  * contacts.jsonl beside it records who has been in touch.
  */
 import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,6 +15,7 @@ import { validateSwipe } from './swipes.mjs';
 import { probeDurationSecSync } from './video-trim.mjs';
 
 export const LEGACY_INSTALL = 'legacy';
+const OLD_BUILD_WRITE_MS = 10 * 60_000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isText = (v) => typeof v === 'string' && v.length > 0;
@@ -93,7 +96,9 @@ function envelopeProblem(e) {
 }
 
 const isAlbumEvent = (e) => e.kind === 'albumDecision' || e.kind === 'albumTrim';
-const order = (a, b) => Date.parse(a.at) - Date.parse(b.at) || (isSeq(a.seq) ? a.seq : 0) - (isSeq(b.seq) ? b.seq : 0);
+/** When a record counts from. Old swipe rows may carry no receivedAt, and then `at` is all there is. */
+const effectiveAt = (r) => (r.receivedAt === undefined ? Date.parse(r.at) : Math.min(Date.parse(r.at), Date.parse(r.receivedAt)));
+const order = (a, b) => effectiveAt(a) - effectiveAt(b) || (isSeq(a.seq) ? a.seq : 0) - (isSeq(b.seq) ? b.seq : 0);
 
 export class EventLog {
   constructor({ path, albumsRoot }) {
@@ -172,7 +177,7 @@ export class EventLog {
     return null;
   }
 
-  /** Writes the winner for one key: greatest (at, seq) that the store accepts. */
+  /** Writes the winner for one key: the latest event (see `order`) that the store accepts. */
   project(albumId, mediaKey, kind) {
     const events = this.albums.get(albumId)?.get(`${kind} ${mediaKey}`);
     if (!events) return;
@@ -240,8 +245,7 @@ export class EventLog {
 
   #indexContact(c) {
     if (c.userAgent !== undefined) {
-      const requests = (this.oldBuilds.get(c.userAgent)?.requests ?? 0) + 1;
-      this.oldBuilds.set(c.userAgent, { userAgent: c.userAgent, lastContactAt: c.at, requests });
+      this.oldBuilds.set(c.userAgent, { userAgent: c.userAgent, lastContactAt: c.at, requests: c.requests, writtenAt: Date.parse(c.at) });
       return;
     }
     const highestSeq = Math.max(this.contacts.get(c.installId)?.highestSeq ?? 0, isSeq(c.highestSeq) ? c.highestSeq : 0);
@@ -254,8 +258,13 @@ export class EventLog {
     this.#indexContact(c);
   }
 
+  /** Counted on every request, written at most once per user agent per 10 minutes (an album is hundreds of GETs). */
   recordOldBuild(userAgent) {
-    this.#contact({ userAgent });
+    const cur = this.oldBuilds.get(userAgent);
+    const requests = (cur?.requests ?? 0) + 1;
+    if (!cur || Date.now() - cur.writtenAt >= OLD_BUILD_WRITE_MS) return this.#contact({ userAgent, requests });
+    cur.requests = requests;
+    cur.lastContactAt = new Date().toISOString();
   }
 
   status() {
@@ -264,7 +273,7 @@ export class EventLog {
       const c = this.contacts.get(installId);
       return { installId, build: c?.build ?? null, lastContactAt: c?.at ?? null, waiting: c?.waiting ?? null, ...this.#summary(installId) };
     });
-    return { installs, oldBuilds: [...this.oldBuilds.values()] };
+    return { installs, oldBuilds: [...this.oldBuilds.values()].map(({ writtenAt, ...o }) => o) };
   }
 
   /** Latest per key across this log and the old swipe log, over decisions that predate any event. */
@@ -281,13 +290,9 @@ export class EventLog {
       for (const [key, t] of Object.entries(a.trims)) album(a.albumId).trims.set(key, { startSec: t.startSec, endSec: t.endSec, at: a.trimsAt });
     }
 
-    const newer = (map, key, value) => {
-      const cur = map.get(key);
-      if (!cur || Date.parse(value.at) >= Date.parse(cur.at)) map.set(key, value);
-    };
     const events = [...this.byId.values()].filter((e) => !payloadProblem(e));
-    for (const e of [...oldSwipes, ...events.filter((ev) => ev.kind === 'swipe')]) newer(items, e.itemId, { state: e.state, monthKey: e.monthKey, at: e.at });
-    for (const e of events) if (e.kind === 'group') newer(groups, e.groupKey, { resolved: e.resolved, at: e.at });
+    for (const e of [...oldSwipes, ...events.filter((ev) => ev.kind === 'swipe')].sort(order)) items.set(e.itemId, { state: e.state, monthKey: e.monthKey, at: e.at });
+    for (const e of events.filter((ev) => ev.kind === 'group').sort(order)) groups.set(e.groupKey, { resolved: e.resolved, at: e.at });
 
     for (const [albumId, keys] of this.albums) {
       for (const list of keys.values()) {
