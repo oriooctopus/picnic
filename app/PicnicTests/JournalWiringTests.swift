@@ -46,7 +46,7 @@ final class JournalWiringTests: XCTestCase {
     // MARK: D, the upgrade import
 
     func testUpgradeImportsTheOldShapeAndSurfacesTheTornLine() throws {
-        let asset = #"{"creationDate":"2026-01-01T00:00:00.000Z","pixelWidth":4032,"pixelHeight":3024,"mediaType":"image"}"#
+        let asset = #"{"creationDate":"2026-01-01T00:00:00.000Z","pixelWidth":4032,"pixelHeight":3024,"mediaType":1}"#
         func line(_ n: Int) -> String {
             #"{"eventId":"old-\#(n)","itemId":"item\#(n)","monthKey":"2026-01","state":"kept","at":"2026-01-0\#(n)T00:00:00.000Z","asset":\#(asset)}"#
         }
